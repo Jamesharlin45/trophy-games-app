@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { nowIso } from '@/lib/db/dates';
 import { gradePick, type SettlementOutcome } from '../settle';
 import type { MatchRow } from './types';
 
@@ -113,7 +114,7 @@ export async function setManualResult(
         homeScore: homeScore ?? null,
         awayScore: awayScore ?? null,
         status: 'FT',
-        settledAt: new Date().toISOString(),
+        settledAt: nowIso(),
         source: 'manual',
     };
 

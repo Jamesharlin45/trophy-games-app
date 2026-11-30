@@ -11,6 +11,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { nowIso } from '@/lib/db/dates';
 import { fetchFixturesDetailed, type ApiFootballFixture } from './api-football';
 import { createDb } from './db/client';
 import type { MatchRow } from './db/types';
@@ -117,7 +118,7 @@ async function stampLastSyncedAt(db: SupabaseClient): Promise<string[]> {
     const errors: string[] = [];
     const { error } = await db
         .from('sync_state')
-        .upsert({ id: 1, last_synced_at: new Date().toISOString() });
+        .upsert({ id: 1, last_synced_at: nowIso() });
     if (error) errors.push(`Failed to store last_synced_at: ${error.message}`);
     return errors;
 }
@@ -230,7 +231,7 @@ export async function syncFixtures(
         inserted,
         updated,
         skipped,
-        syncedAt: new Date().toISOString(),
+        syncedAt: nowIso(),
         errors,
         remaining,
     };

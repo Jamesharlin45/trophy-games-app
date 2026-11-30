@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { nowIso } from '@/lib/db/dates';
 import {
     isLegacyDeviceId,
     isUuid,
@@ -55,7 +56,7 @@ async function issuePurchaseToken(
     input: { deviceId: string; tier: PurchaseTier; expiresAt: string | null },
 ): Promise<string> {
     const token = genToken(input.tier);
-    const now = new Date().toISOString();
+    const now = nowIso();
     const { error } = await db.from('access_tokens').insert({
         convex_id: crypto.randomUUID(),
         convex_created_at: now,
@@ -83,7 +84,7 @@ async function rebindLegacyPurchase(
     purchase: PurchaseRow,
     deviceId: string,
 ): Promise<string> {
-    const now = new Date().toISOString();
+    const now = nowIso();
     const { error: purchaseError } = await db
         .from('purchases')
         .update({ device_id: deviceId, updated_at: now })
@@ -178,7 +179,7 @@ export async function recordPurchase(
 
     // Calculate expiry (same rule as Convex purchases.ts).
     const expiresAt = getExpiryForProduct(input.productId);
-    const now = new Date().toISOString();
+    const now = nowIso();
 
     // Insert purchase record (keep the payment row even after revocation).
     const { error: insertError } = await db.from('purchases').insert({

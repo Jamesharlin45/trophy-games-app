@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { nowIso, toIso } from '@/lib/db/dates';
 import { createDb } from '@/lib/db/client';
 import { syncFixtures, type SyncFixturesResult } from '@/lib/sync-fixtures';
 import { isCronRequestAuthorized } from '@/lib/cron-auth';
@@ -31,8 +32,8 @@ export async function GET(req: Request) {
         return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
     }
 
-    const today = new Date().toISOString().split('T')[0];
-    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    const today = nowIso().split('T')[0];
+    const tomorrow = toIso(Date.now() + 24 * 60 * 60 * 1000).split('T')[0];
 
     const results: CronSyncDateResult[] = [];
     let ok = true;

@@ -18,6 +18,7 @@
 //   tier. No separate ranking call is made.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { nowIso } from '@/lib/db/dates';
 import { TRENDING_LEAGUES, TRENDING_LEAGUE_IDS } from '@trophy-games/shared';
 import { mapAnalysisResult, type AnalysisResult, type AnalysisResultRow, type Recommendation, type StoredProposal } from './analysis';
 import type { MatchRow } from './types';
@@ -720,7 +721,7 @@ async function ensureAnalysisResultRow(
         .limit(1);
     if (existing && existing.length > 0) return mapAnalysisResult(existing[0] as AnalysisResultRow);
 
-    const now = new Date().toISOString();
+    const now = nowIso();
     const { error } = await db.from('analysis_results').insert({
         date,
         analysis_type: analysisType,
@@ -764,7 +765,7 @@ async function maybeCompleteRanking(
 
     const split: TierSplit = picks.length > 0 ? rankPicksInCode(picks) : { free: [], vip: [], paid: [] };
 
-    const now = new Date().toISOString();
+    const now = nowIso();
     const { error } = await db
         .from('analysis_results')
         .update({

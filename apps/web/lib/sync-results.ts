@@ -20,6 +20,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { nowIso, toIso } from '@/lib/db/dates';
 import {
     fetchFixtures,
     getRateLimitRemaining,
@@ -65,7 +66,7 @@ let callsUsed = 0;
 let callsDay = '';
 
 function currentUtcDay(): string {
-    return new Date().toISOString().slice(0, 10);
+    return nowIso().slice(0, 10);
 }
 
 function remainingCalls(): number {
@@ -162,7 +163,7 @@ async function resultsRecentlySynced(db: SupabaseClient): Promise<boolean> {
 }
 
 async function recordResultsSynced(db: SupabaseClient): Promise<void> {
-    const now = new Date().toISOString();
+    const now = nowIso();
     const { error } = await db
         .from('sync_state')
         .upsert({ id: 1, last_synced_at: now, results_synced_at: now }, { onConflict: 'id' });
@@ -180,7 +181,7 @@ export function isAwaitingResult(row: MatchRow, nowMs: number): boolean {
 
 /** Cheap due-tip check used by the opportunistic after() triggers. */
 export async function hasPublishedTipAwaitingResult(db: SupabaseClient): Promise<boolean> {
-    const cutoff = new Date(Date.now() - AWAITING_RESULT_AFTER_MS).toISOString();
+    const cutoff = toIso(Date.now() - AWAITING_RESULT_AFTER_MS);
     const { data, error } = await db
         .from('matches')
         .select('id, status')
@@ -393,7 +394,7 @@ export async function syncResults(
                                 finalHomeScore: finalHome ?? null,
                                 finalAwayScore: finalAway ?? null,
                                 status,
-                                settledAt: new Date().toISOString(),
+                                settledAt: nowIso(),
                                 source: 'results-sync',
                             },
                         };
@@ -423,7 +424,7 @@ export async function syncResults(
                             awayScore: null,
                             status,
                             reason: voidStatusLabel(status),
-                            settledAt: new Date().toISOString(),
+                            settledAt: nowIso(),
                             source: 'results-sync',
                         },
                     };

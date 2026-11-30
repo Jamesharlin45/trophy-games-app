@@ -1,4 +1,5 @@
 import { MatchData, LeagueInfo } from '@trophy-games/shared';
+import { nowIso } from '@/lib/db/dates';
 import { createDb } from './db/client';
 import { getAll, saveAll } from './db/matches';
 import { getAllLeagues } from './db/leagues';
@@ -42,7 +43,7 @@ export async function loadData(): Promise<ScrapedData> {
         return {
             leagues: leagues,
             matches: matches,
-            lastUpdated: new Date().toISOString(),
+            lastUpdated: nowIso(),
         };
     } catch (error) {
         console.error('[Storage] Load from database failed:', error);

@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { nowIso, toIso } from '@/lib/db/dates';
 import { fetchFixtureResults, type ApiFootballFixtureResult } from './api-football';
 import type { MatchRow } from './db/types';
 import { fixtureIdFromExternalId } from './match-utils';
@@ -107,7 +108,7 @@ export async function settleMatches(db: SupabaseClient): Promise<SettleMatchesRe
     const settled: SettledMatch[] = [];
     let skipped = 0;
 
-    const cutoff = new Date(Date.now() - SETTLE_AFTER_MS).toISOString();
+    const cutoff = toIso(Date.now() - SETTLE_AFTER_MS);
     const { data, error } = await db
         .from('matches')
         .select('*')
@@ -150,7 +151,7 @@ export async function settleMatches(db: SupabaseClient): Promise<SettleMatchesRe
         }
     }
 
-    const now = new Date().toISOString();
+    const now = nowIso();
 
     for (const [id, row] of idToRow) {
         const fixture = fixtures.get(id);

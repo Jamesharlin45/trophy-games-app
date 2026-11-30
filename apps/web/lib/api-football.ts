@@ -15,6 +15,7 @@ import {
     getApiFootballKey,
     type ApiFootballErrorCode,
 } from './api-football-key';
+import { nowIso } from '@/lib/db/dates';
 
 export { ApiFootballError, getApiFootballKey } from './api-football-key';
 export type { ApiFootballErrorCode } from './api-football-key';
@@ -104,7 +105,7 @@ let rateLimitDay: string | null = null;
 let rateLimitRemaining: number | null = null;
 
 function rememberRateLimit(value: number | null): void {
-    const day = new Date().toISOString().slice(0, 10);
+    const day = nowIso().slice(0, 10);
     if (day !== rateLimitDay) {
         rateLimitDay = day;
         rateLimitRemaining = null;
@@ -115,7 +116,7 @@ function rememberRateLimit(value: number | null): void {
 /** Remaining API-Football requests for today, as last reported by the API.
  * Returns null until a response with the header has been seen today. */
 export function getRateLimitRemaining(): number | null {
-    const day = new Date().toISOString().slice(0, 10);
+    const day = nowIso().slice(0, 10);
     return day === rateLimitDay ? rateLimitRemaining : null;
 }
 

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { nowIso } from '@/lib/db/dates';
 import { MatchData } from '@trophy-games/shared';
 import { deriveLeaguesFromMatches } from '@/lib/footystats';
 import { createDb } from '@/lib/db/client';
@@ -14,7 +15,7 @@ const empty = {
     paidTips: 0,
     vipTips: 0,
     winRate: 0,
-    lastUpdated: new Date().toISOString(),
+    lastUpdated: nowIso(),
 };
 
 // Stats computed from the matches table (kept in sync by the data sync jobs).
@@ -49,7 +50,7 @@ export async function GET() {
             vipTips,
             winRate,
             totalUsers,
-            lastUpdated: new Date().toISOString(),
+            lastUpdated: nowIso(),
         });
     } catch (error) {
         console.error('[API Stats] Error:', error);

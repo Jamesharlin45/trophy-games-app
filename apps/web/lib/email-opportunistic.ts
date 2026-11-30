@@ -1,4 +1,4 @@
-import { after } from 'next/server';
+import { after } from '@/lib/server-after';
 import { createDb } from '@/lib/db/client';
 import { sendDueEmails } from '@/lib/db/email-outbox';
 

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { nowIso } from '@/lib/db/dates';
 import { createDb } from '@/lib/db/client';
 import { runAutomatedAnalysis } from '@/lib/db/analysis';
 import { markExpiredGrantsAsExpired } from '@/lib/db/tokens';
@@ -30,7 +31,7 @@ export async function GET(req: Request) {
         return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
     }
 
-    const date = new Date().toISOString().split('T')[0];
+    const date = nowIso().split('T')[0];
 
     // 1. Sync today's fixtures (best effort: analysis syncs when needed).
     let sync: SyncFixturesResult | null = null;

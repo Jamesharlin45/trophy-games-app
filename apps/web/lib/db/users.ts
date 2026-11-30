@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { nowIso } from '@/lib/db/dates';
 import { isLegacyDeviceId, isUuid, isValidDeviceId } from '@/lib/device-id';
 
 export interface DbUser {
@@ -90,7 +91,7 @@ export async function registerUser(
         if (isUuid(deviceId) && isLegacyDeviceId(byUsername.device_id)) {
             const { error } = await db
                 .from('users')
-                .update({ device_id: deviceId, last_active_at: new Date().toISOString() })
+                .update({ device_id: deviceId, last_active_at: nowIso() })
                 .eq('id', byUsername.id);
             if (error) throw new Error(error.message);
             return { success: true };
@@ -106,7 +107,7 @@ export async function registerUser(
     if (deviceError) throw new Error(deviceError.message);
     const byDevice = (byDeviceRows ?? [])[0] as Pick<UserRow, 'id'> | undefined;
     if (byDevice) {
-        const now = new Date().toISOString();
+        const now = nowIso();
         const { error } = await db
             .from('users')
             .update({ username, last_active_at: now })
@@ -115,7 +116,7 @@ export async function registerUser(
         return { success: true };
     }
 
-    const now = new Date().toISOString();
+    const now = nowIso();
     const { error } = await db.from('users').insert({
         convex_id: crypto.randomUUID(),
         convex_created_at: now,

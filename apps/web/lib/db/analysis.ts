@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { nowIso } from '@/lib/db/dates';
 import { fetchFixturePrediction, type ApiFixturePrediction } from '../api-football-predictions';
 import { hasResult } from '../match-utils';
 import { syncFixtures } from '../sync-fixtures';
@@ -415,7 +416,7 @@ export async function approveAnalysis(
     const result = await getAnalysisResultById(db, input.resultId);
     if (!result) throw new Error('Analysis result not found');
 
-    const now = new Date().toISOString();
+    const now = nowIso();
     const selectedSet = input.selectedMatchIds ? new Set(input.selectedMatchIds) : null;
     const report: PublishReportEntry[] = [];
     const seen = new Set<string>();
@@ -523,7 +524,7 @@ export async function republishApprovedResults(
     const errors = report.filter((entry) => entry.status === 'failed');
     const { error, count } = await db
         .from('analysis_results')
-        .update({ approve_report: report, updated_at: new Date().toISOString() }, { count: 'exact' })
+        .update({ approve_report: report, updated_at: nowIso() }, { count: 'exact' })
         .eq('id', result._id);
     const resultError = error?.message ?? (count !== 1 ? `expected to update 1 analysis result, updated ${count ?? 0}` : undefined);
 
@@ -976,7 +977,7 @@ async function updateStoredPicks(
     byExternalId: Map<string, StoredMatchContext>,
 ): Promise<UpdatePicksOutcome> {
     const outcome: UpdatePicksOutcome = { vip: 0, paid: 0, free: 0, unassigned: 0, errors: [] };
-    const now = new Date().toISOString();
+    const now = nowIso();
 
     for (const pick of picks) {
         const externalId = `af-${pick.fixtureId}`;

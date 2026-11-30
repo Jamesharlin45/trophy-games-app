@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { nowIso, toIso } from '@/lib/db/dates';
 import { isValidEmail, normalizeEmail } from './email-outbox';
 import {
     isLegacyDeviceId,
@@ -9,6 +10,12 @@ import {
 
 export type TokenType = 'vip' | 'paid';
 export type RequestStatus = 'pending' | 'approved' | 'rejected';
+
+/** Tokens are generated uppercase, but the app may paste them in any case or
+ * with whitespace. Normalise before every database lookup. */
+export function normalizeToken(value: string): string {
+    return value.trim().toUpperCase();
+}
 
 export interface DbAccessToken {
     _id: string;
@@ -123,13 +130,13 @@ export async function createToken(
 ): Promise<{ token: string }> {
     const { error } = await db.from('access_tokens').insert({
         convex_id: crypto.randomUUID(),
-        convex_created_at: new Date().toISOString(),
+        convex_created_at: nowIso(),
         token: input.token,
         device_id: input.deviceId,
         username: input.username ?? null,
         type: input.type,
         match_id: input.matchId ?? null,
-        created_at: new Date().toISOString(),
+        created_at: nowIso(),
         expires_at: input.expiresAt ?? null,
         is_active: true,
         is_claimed: false,
@@ -174,7 +181,7 @@ async function revokePurchasesForToken(
 ): Promise<number> {
     const { data, error } = await db
         .from('purchases')
-        .update({ status: 'revoked', updated_at: new Date().toISOString() })
+        .update({ status: 'revoked', updated_at: nowIso() })
         .eq('device_id', deviceId)
         .eq('tier', type)
         .neq('status', 'revoked')
@@ -273,7 +280,7 @@ export async function revokeToken(db: SupabaseClient, token: string): Promise<nu
 
     const { data: updated, error: updateError } = await db
         .from('access_tokens')
-        .update({ is_active: false, revoked_at: new Date().toISOString() })
+        .update({ is_active: false, revoked_at: nowIso() })
         .eq('token', token)
         .select('id');
     if (updateError) throw new Error(updateError.message);
@@ -281,7 +288,7 @@ export async function revokeToken(db: SupabaseClient, token: string): Promise<nu
     // Revoke every purchase linked to the same device and tier.
     const { error: purchaseError } = await db
         .from('purchases')
-        .update({ status: 'revoked', updated_at: new Date().toISOString() })
+        .update({ status: 'revoked', updated_at: nowIso() })
         .eq('device_id', tokenRow.device_id)
         .eq('tier', tokenRow.type);
     if (purchaseError) throw new Error(purchaseError.message);
@@ -313,7 +320,7 @@ export async function reactivateToken(db: SupabaseClient, token: string): Promis
     // Restore purchases revoked with the access back to 'verified'.
     const { error: purchaseError } = await db
         .from('purchases')
-        .update({ status: 'verified', updated_at: new Date().toISOString() })
+        .update({ status: 'verified', updated_at: nowIso() })
         .eq('device_id', tokenRow.device_id)
         .eq('tier', tokenRow.type)
         .eq('status', 'revoked');
@@ -332,7 +339,7 @@ export async function extendToken(db: SupabaseClient, token: string, days: numbe
         .limit(1);
     const row = (data ?? [])[0] as { id: string } | undefined;
     if (!row) return { success: false };
-    const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+    const expiresAt = toIso(Date.now() + days * 24 * 60 * 60 * 1000);
     await db.from('access_tokens').update({ expires_at: expiresAt }).eq('id', row.id);
     return { success: true, expiresAt };
 }
@@ -348,7 +355,7 @@ export async function revokeMembershipRequest(db: SupabaseClient, requestId: str
         .limit(1);
     const request = (data ?? [])[0] as { status: string; issued_token: string | null } | undefined;
     if (!request) return { success: false };
-    const now = new Date().toISOString();
+    const now = nowIso();
     await db.from('membership_requests').update({ revoked_at: now }).eq('id', requestId);
     if (request.status === 'approved' && request.issued_token) {
         await db.from('access_tokens').update({ is_active: false, revoked_at: now }).eq('token', request.issued_token);
@@ -376,7 +383,7 @@ export async function extendMembershipRequestToken(
  * app endpoints count them as inactive even before anyone revokes them.
  * Returns the number of grants marked. */
 export async function markExpiredGrantsAsExpired(db: SupabaseClient): Promise<number> {
-    const now = new Date().toISOString();
+    const now = nowIso();
     const { data } = await db
         .from('access_tokens')
         .select('id')
@@ -431,7 +438,7 @@ export async function approveMembershipRequest(
     if (!request) return { success: false };
 
     const email = input.email ? normalizeEmail(input.email) : request.email ?? undefined;
-    const now = new Date().toISOString();
+    const now = nowIso();
     const { error: updateError } = await db
         .from('membership_requests')
         .update({
@@ -477,7 +484,7 @@ export async function markMembershipRequestApproved(
     db: SupabaseClient,
     input: { requestId: string; token: string; email?: string },
 ): Promise<void> {
-    const now = new Date().toISOString();
+    const now = nowIso();
     const { error } = await db
         .from('membership_requests')
         .update({
@@ -494,7 +501,7 @@ export async function markMembershipRequestApproved(
 export async function rejectMembershipRequest(db: SupabaseClient, input: { requestId: string }): Promise<{ success: boolean }> {
     await db
         .from('membership_requests')
-        .update({ status: 'rejected', resolved_at: new Date().toISOString() })
+        .update({ status: 'rejected', resolved_at: nowIso() })
         .eq('id', input.requestId);
     return { success: true };
 }
@@ -622,7 +629,8 @@ async function verifyTokenImpl(
         return { valid: false, reason: 'Too many failed attempts. Account locked.' };
     }
 
-    const { data: tokenRows } = await db.from('access_tokens').select('*').eq('token', args.token).limit(1);
+    const tokenValue = normalizeToken(args.token);
+    const { data: tokenRows } = await db.from('access_tokens').select('*').eq('token', tokenValue).limit(1);
     const tokenDoc = tokenRows && tokenRows.length > 0 ? (tokenRows[0] as AccessTokenLookupRow) : null;
 
     if (!tokenDoc) {
@@ -631,13 +639,16 @@ async function verifyTokenImpl(
                 .from('users')
                 .update({
                     failed_attempts: (user.failed_attempts ?? 0) + 1,
-                    last_failed_at: new Date().toISOString(),
+                    last_failed_at: nowIso(),
                 })
                 .eq('id', user.id);
         }
         return { valid: false, reason: 'Token not found' };
     }
 
+    if (tokenDoc.device_id !== args.deviceId.trim()) {
+        return { valid: false, reason: 'This token belongs to another device' };
+    }
     if (!tokenDoc.is_active) return { valid: false, reason: 'Token is inactive' };
     if (tokenDoc.revoked_at) return { valid: false, reason: 'Token revoked' };
     if (tokenDoc.expires_at && new Date(tokenDoc.expires_at) < new Date()) {
@@ -657,7 +668,7 @@ async function verifyTokenImpl(
                 .from('users')
                 .update({
                     failed_attempts: (user.failed_attempts ?? 0) + 1,
-                    last_failed_at: new Date().toISOString(),
+                    last_failed_at: nowIso(),
                 })
                 .eq('id', user.id);
         }
@@ -668,7 +679,7 @@ async function verifyTokenImpl(
     if (user) {
         await db
             .from('users')
-            .update({ failed_attempts: 0, last_active_at: new Date().toISOString() })
+            .update({ failed_attempts: 0, last_active_at: nowIso() })
             .eq('id', user.id);
     }
 
@@ -676,7 +687,7 @@ async function verifyTokenImpl(
         // Also bind the token to this username if it wasn't already claimed.
         await db
             .from('access_tokens')
-            .update({ is_claimed: true, username: args.username ?? null, claimed_at: new Date().toISOString() })
+            .update({ is_claimed: true, username: args.username ?? null, claimed_at: nowIso() })
             .eq('id', tokenDoc.id);
     }
 
@@ -732,7 +743,7 @@ export async function requestMembership(
 
     // Per-device rate limit: at most three manual requests per hour, so a
     // single device cannot flood the admin queue.
-    const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const since = toIso(Date.now() - 60 * 60 * 1000);
     const { data: recentRows } = await db
         .from('membership_requests')
         .select('id')
@@ -743,7 +754,7 @@ export async function requestMembership(
         return { success: false, reason: 'Rate limited: please try again later' };
     }
 
-    const now = new Date().toISOString();
+    const now = nowIso();
     const { data: inserted, error } = await db
         .from('membership_requests')
         .insert({

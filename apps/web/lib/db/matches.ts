@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { nowIso } from '@/lib/db/dates';
 import type { LeagueInfo, MatchData } from '@trophy-games/shared';
 import { isUnpublishedPick } from '../match-utils';
 import { createAlert } from './alerts';
@@ -188,7 +189,7 @@ export function sanitizeProxyMatch(m: Record<string, unknown>): ProxyMatchInput 
         awayTeamLogo: readOptionalString(m.awayTeamLogo),
         country: readOptionalString(m.country),
         countryFlag: readOptionalString(m.countryFlag),
-        timestamp: String(m.timestamp ?? new Date().toISOString()),
+        timestamp: String(m.timestamp ?? nowIso()),
         status: String(m.status ?? 'Scheduled'),
         score: readOptionalString(m.score),
         homeScore: readOptionalNumber(m.homeScore),
@@ -443,7 +444,7 @@ export async function updateMatch(db: SupabaseClient, matchId: string, edits: Ma
             prediction: ai.prediction.trim(),
             confidence: ai.confidence,
             reasoning: ai.reasoning.map((line: string) => line.trim()).filter((line: string) => line.length > 0),
-            generatedAt: ai.generatedAt || new Date().toISOString(),
+            generatedAt: ai.generatedAt || nowIso(),
             ...(ai.suggestedBet ? { suggestedBet: ai.suggestedBet.trim() } : {}),
         };
     }
@@ -462,7 +463,7 @@ export async function updateMatch(db: SupabaseClient, matchId: string, edits: Ma
             dbUpdates.is_history = true;
             if (!existing.matchDate) {
                 const dateSource =
-                    (edits.timestamp && edits.timestamp.trim()) || existing.timestamp || new Date().toISOString();
+                    (edits.timestamp && edits.timestamp.trim()) || existing.timestamp || nowIso();
                 dbUpdates.match_date = dateSource.split('T')[0];
             }
         } else {
@@ -478,7 +479,7 @@ export async function updateMatch(db: SupabaseClient, matchId: string, edits: Ma
 /** api.matches.create — insert a new match (manual matches carry their
  * `manual-*` external id via `external_id`). Returns the external id. */
 export async function createMatch(db: SupabaseClient, match: CreateMatchInput): Promise<string> {
-    const matchDate = match.timestamp ? utcMatchDate(match.timestamp) : new Date().toISOString().slice(0, 10);
+    const matchDate = match.timestamp ? utcMatchDate(match.timestamp) : nowIso().slice(0, 10);
     const score =
         match.score ||
         (match.homeScore != null && match.awayScore != null
@@ -632,7 +633,7 @@ export async function saveAIPrediction(
         throw new Error(`Cannot save prediction: match ${matchId} not found`);
     }
     const { error } = await db.from('matches').update({
-        ai_prediction: { ...aiPrediction, generatedAt: new Date().toISOString() },
+        ai_prediction: { ...aiPrediction, generatedAt: nowIso() },
     }).eq('id', existing._id);
     if (error) {
         throw new Error(`Failed to save prediction for ${matchId}: ${error.message}`);
@@ -657,7 +658,7 @@ export async function enrichMatch(db: SupabaseClient, matchId: string, data: Rec
  * admin overlay fields (matchType, aiPrediction, result, isHistory,
  * isTrending) when the new data lacks them. */
 export async function saveAll(db: SupabaseClient, matches: MatchData[], leagues: LeagueInfo[] = []): Promise<void> {
-    const now = new Date().toISOString();
+    const now = nowIso();
     for (const m of matches) {
         const matchDate = m.matchDate || (m.timestamp ? utcMatchDate(m.timestamp) : now.slice(0, 10));
         const existing = await getById(db, m.id);
@@ -739,7 +740,7 @@ export async function setTrending(db: SupabaseClient, matchId: string): Promise<
 /** Port of Convex insertProxyMatch: insert a proxy match (before tagging it)
  * with the given type, without firing any alerts. */
 async function insertProxyMatch(db: SupabaseClient, match: ProxyMatchInput, forcedType?: MatchTier): Promise<DbMatch> {
-    const matchDate = match.timestamp ? utcMatchDate(match.timestamp) : new Date().toISOString().slice(0, 10);
+    const matchDate = match.timestamp ? utcMatchDate(match.timestamp) : nowIso().slice(0, 10);
     const score =
         match.score ||
         (match.homeScore != null && match.awayScore != null
