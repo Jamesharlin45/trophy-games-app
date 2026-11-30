@@ -41,6 +41,7 @@ import { AppButton } from '../../components/design/AppButton';
 import { Pill } from '../../components/design/Pill';
 import { ProgressBar } from '../../components/design/ProgressBar';
 import { onColor, readableAccent } from '../../components/neon/tokens';
+import { TierBadge, isTierLocked } from '../../components/TierBadge';
 import i18n from '../../locales';
 import { setStringAsync as setClipboardString } from 'expo-clipboard';
 import { AppErrorBoundary } from '../../components/AppErrorBoundary';
@@ -213,6 +214,7 @@ function MatchDetailScreenInner() {
     // ---- Derived state (hooks first, so ordering stays stable) ----
     const isLive = match ? isLiveMatch(match.status) : false;
     const isFinished = isFinishedMatch(match);
+    const tierLocked = isTierLocked(match?.matchType, { paid: access.paid, vip: access.vip });
     const odds1x2: Odds13 = normalizedOdds(match?.detailedOdds?.ft?.['1x2']);
     const hasDetailedOdds = Boolean(odds1x2.home || odds1x2.draw || odds1x2.away);
     const kickoff = parseTimestamp(match?.timestamp);
@@ -319,6 +321,7 @@ function MatchDetailScreenInner() {
                             <Text style={[styles.competition, { color: themeColors.textSecondary }]} numberOfLines={1}>
                                 {match.league || textFor('matchDetail.matchDetails', 'Match Details')}
                             </Text>
+                            <TierBadge tier={match.matchType} locked={tierLocked} style={styles.headerTierBadge} />
                         </View>
                         <TouchableOpacity
                             onPress={() => void handleShare()}
@@ -410,7 +413,7 @@ function MatchDetailScreenInner() {
                         reasoningLines={reasoningList}
                         sourceList={sourceList}
                         lockTier={match.matchType === 'vip' ? 'vip' : 'paid'}
-                        isLocked={!isFinished && ((match.matchType === 'paid' && !access.paid) || (match.matchType === 'vip' && !access.vip))}
+                        isLocked={!isFinished && tierLocked}
                         onUnlock={() => router.push('/(tabs)/market')}
                     />
                 ) : activeTab === 'form' ? (
@@ -1240,6 +1243,7 @@ function getStyles(themeColors: ThemeColors) {
         },
         headerMeta: { flex: 1, alignItems: 'center' },
         competition: { fontSize: 14, fontWeight: '700', letterSpacing: 0.3, textAlign: 'center' },
+        headerTierBadge: { marginTop: 4 },
         teamBlocksRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', gap: 16, marginTop: 6 },
         teamBlock: { flex: 1, alignItems: 'center', gap: 6, minWidth: 0 },
         teamNameBig: {

@@ -127,6 +127,14 @@ export default {
         resultLoss: 'PERDIDO',
         resultVoid: 'ANULADO',
         resultPending: 'PENDIENTE',
+        unlock: 'Desbloquear',
+        filterLabel: 'Filtrar por nivel',
+    },
+    tierBadge: {
+        free: 'GRATIS',
+        vip: 'VIP',
+        paid: 'PREMIUM',
+        locked: 'Bloqueado',
     },
     market: {
         heroBadge: 'ACCESO PREMIUM',

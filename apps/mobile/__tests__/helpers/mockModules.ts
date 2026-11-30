@@ -1,11 +1,28 @@
-/** Reusable jest mock factories for the render-test suites. */
+/** Reusable, type-safe jest mock factories for the render-test suites. */
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+import type { ComponentType, ReactNode } from 'react';
+import type * as ApiClientModule from '../../src/api/client';
+
+interface HostProps {
+    children?: ReactNode;
+    [key: string]: unknown;
+}
+
+interface IconProps {
+    name?: string;
+    size?: number;
+    color?: string;
+    testID?: string;
+}
+
+function hostComponent(component: unknown): ComponentType<Record<string, unknown>> {
+    return component as ComponentType<Record<string, unknown>>;
+}
 
 export function createRouterMock() {
-    const React = require('react');
-    const { View } = require('react-native');
-    const { env } = require('./testEnv');
+    const React = require('react') as typeof import('react');
+    const { View } = require('react-native') as typeof import('react-native');
+    const { env } = require('./testEnv') as typeof import('./testEnv');
     const router = {
         push: (...args: unknown[]) => env.routerPush(...args),
         replace: jest.fn(),
@@ -13,7 +30,9 @@ export function createRouterMock() {
         dismiss: jest.fn(),
         navigate: jest.fn(),
     };
-    const Navigator = ({ children, ...props }: any) => React.createElement(View, props, children);
+    const HostView = hostComponent(View);
+    const Navigator = ({ children, ...props }: HostProps) =>
+        React.createElement(HostView, props, children);
     const Tabs = Object.assign(Navigator, { Screen: () => null });
     const Stack = Object.assign(Navigator, { Screen: () => null });
     return {
@@ -34,7 +53,7 @@ export function createRouterMock() {
 }
 
 export function createStorageMock() {
-    const { env } = require('./testEnv');
+    const { env } = require('./testEnv') as typeof import('./testEnv');
     return {
         __esModule: true,
         default: {
@@ -49,7 +68,7 @@ export function createStorageMock() {
     };
 }
 
-export function createApiMock(actual: any) {
+export function createApiMock(actual: typeof ApiClientModule): typeof ApiClientModule {
     const { env, settle } = require('./testEnv') as typeof import('./testEnv');
     const diagnostics = require('../../src/lib/connectionDiagnostics') as typeof import('../../src/lib/connectionDiagnostics');
     diagnostics.setApiHost(env.apiBaseUrl);
@@ -60,7 +79,7 @@ export function createApiMock(actual: any) {
         env.lastRequestAt = Date.now();
         diagnostics.recordApiRequest({ path: path.split('?')[0], status, body: new Array(count) });
     };
-    return {
+    const mock = {
         ...actual,
         get API_BASE_URL() { return env.apiBaseUrl; },
         get isApiConfigured() { return env.apiBaseUrl.length > 0; },
@@ -85,9 +104,15 @@ export function createApiMock(actual: any) {
                     record(`/api/app/matches/by-id?matchId=${matchId}`, 200, env.byId ? 1 : 0);
                     return settle(env.matchesMode, env.byId, env.delayMs);
                 },
-                history: async (limit?: number, date?: string) => {
+                history: async (limit?: number, date?: string, tz?: number) => {
                     const result = env.history;
-                    record(`/api/app/matches/history?limit=${limit ?? ''}&date=${date ?? ''}`, 200, result.matches.length);
+                    env.lastHistoryTz = tz ?? null;
+                    env.historyCallCount += 1;
+                    record(
+                        `/api/app/matches/history?limit=${limit ?? ''}&date=${date ?? ''}&tz=${tz ?? ''}`,
+                        200,
+                        result.matches.length,
+                    );
                     return settle(env.matchesMode, result, env.delayMs);
                 },
             },
@@ -117,6 +142,7 @@ export function createApiMock(actual: any) {
             teamColor: async () => ({ hex: '#000000' }),
         },
     };
+    return mock as unknown as typeof ApiClientModule;
 }
 
 export function createIapMock() {
@@ -139,20 +165,23 @@ export function createIapMock() {
 }
 
 export function createLucideMock() {
-    const React = require('react');
-    const { Text } = require('react-native');
-    const Icon = ({ name, size, color }: any) =>
-        React.createElement(Text, { style: { fontSize: size ?? 12, color } }, name);
-    return new Proxy(
-        { __esModule: true, default: Icon, Icon },
-        { get: (target: any, prop: string) => (prop in target ? target[prop] : Icon) },
-    );
+    const React = require('react') as typeof import('react');
+    const { Text } = require('react-native') as typeof import('react-native');
+    const HostText = hostComponent(Text);
+    const Icon = ({ name, size, color, testID }: IconProps) =>
+        React.createElement(HostText, { testID, style: { fontSize: size ?? 12, color } }, name ?? '');
+    const target: Record<string | symbol, unknown> = { __esModule: true, default: Icon, Icon };
+    return new Proxy(target, {
+        get: (obj: Record<string | symbol, unknown>, prop: string | symbol) =>
+            prop in obj ? obj[prop] : Icon,
+    });
 }
 
 export function createVectorIconsMock() {
-    const React = require('react');
-    const { Text } = require('react-native');
-    const Icon = ({ name, size, color }: any) =>
-        React.createElement(Text, { style: { fontSize: size ?? 12, color } }, name);
+    const React = require('react') as typeof import('react');
+    const { Text } = require('react-native') as typeof import('react-native');
+    const HostText = hostComponent(Text);
+    const Icon = ({ name, size, color }: IconProps) =>
+        React.createElement(HostText, { style: { fontSize: size ?? 12, color } }, name ?? '');
     return { __esModule: true, Ionicons: Icon, MaterialIcons: Icon };
 }

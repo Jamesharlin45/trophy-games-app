@@ -24,8 +24,8 @@ import type { ThemeColors } from '../../theme/colors';
 import type { ApiMatch } from '../../api/client';
 import i18n from '../../locales';
 import { Card } from '../design/Card';
-import { Pill } from '../design/Pill';
 import { Badge } from '../design/Badge';
+import { TierBadge, isTierLocked, tierBadgeFor } from '../TierBadge';
 import { withAlpha } from './tokens';
 
 export interface MatchRowProps {
@@ -33,6 +33,8 @@ export interface MatchRowProps {
     access: { paid: boolean; vip: boolean };
     /** Optional extra content under the row (result badge + pick line). */
     footer?: ReactNode;
+    /** Analysis uses this to mask locked finished tips (History rule elsewhere). */
+    lockFinished?: boolean;
     onOpen?: (match: ApiMatch) => void;
 }
 
@@ -75,25 +77,7 @@ function oddsLine(match: ApiMatch): { label: string; value: string }[] {
     return pairs;
 }
 
-interface TierBadge {
-    label: string;
-    tone: 'accent' | 'neutral';
-    locked: boolean;
-}
-
-function getTierBadge(match: ApiMatch, access: { paid: boolean; vip: boolean }): TierBadge {
-    if (match.matchType === 'vip') {
-        const locked = !access.vip;
-        return { label: i18n.t('matchCard.vip'), tone: locked ? 'neutral' : 'accent', locked };
-    }
-    if (match.matchType === 'paid') {
-        const locked = !access.paid;
-        return { label: i18n.t('matchCard.paid'), tone: locked ? 'neutral' : 'accent', locked };
-    }
-    return { label: i18n.t('matchCard.free'), tone: 'accent', locked: false };
-}
-
-export function MatchRow({ match, access, footer, onOpen }: MatchRowProps) {
+export function MatchRow({ match, access, footer, lockFinished = false, onOpen }: MatchRowProps) {
     const router = useRouter();
     const { themeColors } = useTheme();
     const styles = getStyles(themeColors);
@@ -115,12 +99,11 @@ export function MatchRow({ match, access, footer, onOpen }: MatchRowProps) {
     const showScore =
         (live || finished) && match.homeScore !== undefined && match.awayScore !== undefined;
 
-    // Tier badge rules for UPCOMING matches. FINISHED matches never lock.
-    const tierBadge = getTierBadge(match, access);
-    const locked = !finished && tierBadge.locked;
-    const lockTier = match.matchType === 'vip' ? 'vip' : 'paid';
-
+    // Shared tier vocabulary everywhere. By default finished matches never
+    // lock (match detail + other feeds); Analysis opts into lockFinished.
+    const locked = isTierLocked(match.matchType, access) && (lockFinished || !finished);
     const showLock = locked;
+    const lockLabel = i18n.t(`tierBadge.${tierBadgeFor(match.matchType).labelKey}`);
 
     const statusText = live
         ? i18n.t('matchCard.live')
@@ -132,6 +115,7 @@ export function MatchRow({ match, access, footer, onOpen }: MatchRowProps) {
 
     const odds = oddsLine(match);
     const result = match.result;
+    const resultTone = result === 'win' ? 'win' : result === 'lose' ? 'lose' : 'void';
 
     return (
         <Card style={styles.card} padded={false}>
@@ -184,30 +168,31 @@ export function MatchRow({ match, access, footer, onOpen }: MatchRowProps) {
                 </View>
 
                 <View style={styles.rightCol}>
+                    <TierBadge tier={match.matchType} locked={showLock} />
+
                     {showScore ? (
                         <View style={styles.scoreCol}>
-                            <Text style={[styles.score, { color: themeColors.onSurface }]}>{match.homeScore}</Text>
-                            <Text style={[styles.score, { color: themeColors.onSurface }]}>{match.awayScore}</Text>
+                            <Text style={[styles.score, { color: themeColors.onSurface }]}>
+                                {`${match.homeScore}-${match.awayScore}`}
+                            </Text>
                             {result && result !== 'pending' ? (
                                 <Badge
-                                    kind={result === 'win' ? 'win' : result === 'lose' ? 'lose' : 'void'}
+                                    kind={resultTone}
                                     label={
-                                        result === 'win' ? i18n.t('wins.resultWin')
-                                            : result === 'lose' ? i18n.t('wins.resultLoss')
+                                        resultTone === 'win' ? i18n.t('wins.resultWin')
+                                            : resultTone === 'lose' ? i18n.t('wins.resultLoss')
                                                 : i18n.t('wins.resultVoid')
                                     }
                                 />
                             ) : null}
                         </View>
-                    ) : locked ? null : (
-                        tierBadge && <Pill label={tierBadge.label} tone={tierBadge.tone} iconSize={11} />
-                    )}
+                    ) : null}
 
                     {showLock ? (
                         <View style={styles.lockRow}>
                             <Lock size={13} color={themeColors.textSecondary} />
                             <Text style={[styles.lockLine, { color: themeColors.textSecondary }]}>
-                                {`${lockTier === 'vip' ? i18n.t('matchCard.vip') : i18n.t('matchCard.paid')} prediction`}
+                                {`${lockLabel} prediction`}
                             </Text>
                         </View>
                     ) : null}

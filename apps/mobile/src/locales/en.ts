@@ -127,6 +127,14 @@ export default {
         resultLoss: 'LOSS',
         resultVoid: 'VOID',
         resultPending: 'PENDING',
+        unlock: 'Unlock',
+        filterLabel: 'Filter by tier',
+    },
+    tierBadge: {
+        free: 'FREE',
+        vip: 'VIP',
+        paid: 'PREMIUM',
+        locked: 'Locked',
     },
     market: {
         heroBadge: 'PREMIUM ACCESS',
