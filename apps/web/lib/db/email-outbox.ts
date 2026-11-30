@@ -35,11 +35,18 @@ export interface EmailStatusSummary {
     failed: number;
     /** Most recent SMTP/configuration errors, newest first. Never credentials. */
     lastErrors: string[];
+    /** Structured version of lastErrors for the admin card. */
+    lastFailures: Array<{ createdAt: string | null; error: string; providerResponse: string }>;
 }
 
 export interface TokenEmailStatus {
     status: 'pending' | 'sent' | 'failed' | 'none';
     lastError?: string;
+    /** Masked (never the full stored address). */
+    toEmailMasked?: string;
+    /** Truncated, redacted SMTP provider response line. */
+    providerResponse?: string;
+    messageId?: string;
 }
 
 interface OutboxRow {
@@ -51,6 +58,9 @@ interface OutboxRow {
     created_at?: string;
     request_id?: string | null;
     purchase_id?: string | null;
+    to_email?: string;
+    provider_response?: string | null;
+    message_id?: string | null;
 }
 
 interface PurchaseRow {
@@ -224,6 +234,8 @@ export async function enqueueTokenEmail(
                 request_id: input.requestId ?? pending.request_id ?? null,
                 purchase_id: input.purchaseId ?? pending.purchase_id ?? null,
                 cancelled_at: null,
+                provider_response: null,
+                message_id: null,
             })
             .eq('id', pending.id);
         if (updateError) throw new Error(updateError.message);
@@ -240,6 +252,8 @@ export async function enqueueTokenEmail(
         request_id: input.requestId ?? null,
         send_after: sendAfter,
         attempts: 0,
+        provider_response: null,
+        message_id: null,
     });
     if (insertError) throw new Error(insertError.message);
     return { success: true, action: 'inserted' };
@@ -477,16 +491,28 @@ export async function sendDueEmails(
             html: row.body_html ?? undefined,
         });
         if (mail.ok) {
+            // sendMail only reports ok when the provider accepted this exact
+            // recipient and rejected nobody — never mark a soft failure sent.
             const { error: updateError } = await db
                 .from('email_outbox')
-                .update({ sent_at: new Date().toISOString(), attempts: row.attempts + 1, last_error: null })
+                .update({
+                    sent_at: new Date().toISOString(),
+                    attempts: row.attempts + 1,
+                    last_error: null,
+                    provider_response: mail.response,
+                    message_id: mail.messageId,
+                })
                 .eq('id', row.id);
             if (updateError) throw new Error(updateError.message);
             result.sent += 1;
         } else {
             const { error: updateError } = await db
                 .from('email_outbox')
-                .update({ attempts: row.attempts + 1, last_error: mail.error })
+                .update({
+                    attempts: row.attempts + 1,
+                    last_error: mail.error,
+                    provider_response: mail.response,
+                })
                 .eq('id', row.id);
             if (updateError) throw new Error(updateError.message);
             result.failed += 1;
@@ -503,7 +529,7 @@ export async function sendDueEmails(
 export async function getEmailStatusSummary(db: SupabaseClient): Promise<EmailStatusSummary> {
     const { data: rows, error } = await db
         .from('email_outbox')
-        .select('sent_at, cancelled_at, attempts, last_error, created_at');
+        .select('sent_at, cancelled_at, attempts, last_error, created_at, provider_response');
     if (error) throw new Error(error.message);
     const all = (rows ?? []) as OutboxRow[];
     const pending = all.filter(
@@ -513,13 +539,22 @@ export async function getEmailStatusSummary(db: SupabaseClient): Promise<EmailSt
     const failed = all.filter(
         (row) => row.sent_at === null && row.cancelled_at === null && row.attempts >= 5,
     ).length;
-    const lastErrors = all
+    const failures = all
         .filter((row): row is OutboxRow & { last_error: string } =>
             typeof row.last_error === 'string' && row.last_error.length > 0)
         .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))
-        .slice(0, 5)
-        .map((row) => row.last_error);
-    return { pending, sent, failed, lastErrors };
+        .slice(0, 5);
+    return {
+        pending,
+        sent,
+        failed,
+        lastErrors: failures.map((row) => row.last_error),
+        lastFailures: failures.map((row) => ({
+            createdAt: row.created_at ?? null,
+            error: row.last_error,
+            providerResponse: row.provider_response ?? '',
+        })),
+    };
 }
 
 /** Latest email delivery state for each requested token. */
@@ -531,28 +566,57 @@ export async function getEmailStatusesForTokens(
     if (tokens.length === 0) return result;
     const { data, error } = await db
         .from('email_outbox')
-        .select('token, sent_at, cancelled_at, attempts, last_error, created_at')
+        .select('token, sent_at, cancelled_at, attempts, last_error, created_at, to_email, provider_response, message_id')
         .in('token', tokens);
     if (error) throw new Error(error.message);
     const rows = (data ?? []) as Array<OutboxRow & { token: string; created_at: string }>;
     rows.sort((a, b) => b.created_at.localeCompare(a.created_at));
     for (const row of rows) {
         if (result.has(row.token)) continue;
+        const details = {
+            ...(row.to_email ? { toEmailMasked: maskEmail(row.to_email) } : {}),
+            ...(row.provider_response ? { providerResponse: row.provider_response } : {}),
+            ...(row.message_id ? { messageId: row.message_id } : {}),
+        };
         if (row.sent_at !== null) {
-            result.set(row.token, { status: 'sent' });
+            result.set(row.token, { status: 'sent', ...details });
         } else if (row.cancelled_at !== null) {
             result.set(row.token, {
                 status: 'none',
+                ...details,
                 ...(row.last_error ? { lastError: row.last_error } : {}),
             });
         } else if (row.attempts >= 5) {
-            result.set(row.token, { status: 'failed', lastError: row.last_error ?? undefined });
+            result.set(row.token, {
+                status: 'failed',
+                ...details,
+                lastError: row.last_error ?? undefined,
+            });
         } else {
             result.set(row.token, {
                 status: 'pending',
+                ...details,
                 ...(row.last_error ? { lastError: row.last_error } : {}),
             });
         }
     }
     return result;
+}
+
+/** Canonical recipient last stored for a token (never re-derived from a new
+ * request payload). Used by admin approval/resend so a typo in the UI cannot
+ * silently change where the token is mailed. */
+export async function getStoredEmailForToken(
+    db: SupabaseClient,
+    token: string,
+): Promise<string | null> {
+    const { data, error } = await db
+        .from('email_outbox')
+        .select('to_email, created_at')
+        .eq('token', token)
+        .order('created_at', { ascending: false })
+        .limit(1);
+    if (error) throw new Error(error.message);
+    const stored = (data ?? [])[0] as { to_email?: string } | undefined;
+    return stored?.to_email ? normalizeEmail(stored.to_email) : null;
 }

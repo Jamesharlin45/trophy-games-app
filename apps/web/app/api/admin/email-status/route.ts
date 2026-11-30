@@ -1,13 +1,17 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { getEmailStatusSummary } from '@/lib/db/email-outbox';
-import { redactSmtpSecrets, smtpConfigFlags } from '@/lib/email-diagnostics';
+import {
+    redactSmtpSecrets,
+    smtpConfigFlags,
+    smtpDiagnostics,
+} from '@/lib/email-diagnostics';
 
 export const dynamic = 'force-dynamic';
 
-/** GET /api/admin/email-status — queue counts and recent errors.
- * Admin auth is enforced by the /api/admin matcher in proxy.ts. Only boolean
- * flags and redacted error strings are returned. */
+/** GET /api/admin/email-status — deployment/SMTP diagnostics, queue counts
+ * and the five most recent failures. Admin auth is enforced by proxy.ts.
+ * Only booleans, masked addresses and redacted strings are returned. */
 export async function GET() {
     const db = createDb();
     if (!db) {
@@ -18,7 +22,13 @@ export async function GET() {
         return NextResponse.json({
             ...summary,
             lastErrors: summary.lastErrors.map(redactSmtpSecrets),
+            lastFailures: summary.lastFailures.map((failure) => ({
+                ...failure,
+                error: redactSmtpSecrets(failure.error),
+                providerResponse: redactSmtpSecrets(failure.providerResponse),
+            })),
             config: smtpConfigFlags(),
+            smtp: smtpDiagnostics(),
         });
     } catch (error) {
         console.error('[API] Email status failed:', error instanceof Error ? error.message : 'unknown error');

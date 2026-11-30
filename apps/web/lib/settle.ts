@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { fetchFixtureResults, type ApiFootballFixtureResult } from './api-football';
 import type { MatchRow } from './db/types';
+import { fixtureIdFromExternalId } from './match-utils';
 
 /** Result of grading one pick from its market and the 90-minute score. */
 export type SettlementOutcome = 'won' | 'lost' | 'void';
@@ -10,7 +11,7 @@ export type SettlementOutcome = 'won' | 'lost' | 'void';
 const FINISHED_STATUSES = new Set(['FT', 'AET', 'PEN']);
 
 /** Postponed, cancelled and abandoned fixtures void the pick. */
-const VOID_STATUSES = new Set(['PST', 'CANC', 'ABD']);
+const VOID_STATUSES = new Set(['PST', 'CANC', 'ABD', 'AWD', 'WO']);
 
 /** Only settle picks whose kickoff is at least this old. */
 export const SETTLE_AFTER_MS = 3 * 60 * 60 * 1000;
@@ -89,11 +90,6 @@ function chunk<T>(items: T[], size: number): T[][] {
     return out;
 }
 
-function fixtureIdFromExternalId(externalId: string | null): number | null {
-    if (!externalId || !externalId.startsWith('af-')) return null;
-    const id = Number(externalId.slice(3));
-    return Number.isInteger(id) && id > 0 ? id : null;
-}
 
 /**
  * Settle finished `af-*` picks.
@@ -115,7 +111,7 @@ export async function settleMatches(db: SupabaseClient): Promise<SettleMatchesRe
     const { data, error } = await db
         .from('matches')
         .select('*')
-        .like('external_id', 'af-%')
+        .or('external_id.like.af-*,external_id.like.fixture-*')
         .eq('is_history', false)
         .lt('kickoff', cutoff)
         .order('kickoff', { ascending: true })
@@ -201,9 +197,9 @@ export async function settleMatches(db: SupabaseClient): Promise<SettleMatchesRe
         const updates: Record<string, unknown> = {
             status,
             is_history: true,
-            // 'void' has no value in the matches.result check constraint, so it
-            // is stored as null; the full settlement lives in details.
-            result: outcome === 'won' ? 'win' : outcome === 'lost' ? 'lose' : null,
+            // 'void' is a valid result; the full settlement also lives in
+            // details so the history endpoint can exclude it.
+            result: outcome === 'won' ? 'win' : outcome === 'lost' ? 'lose' : 'void',
             details: {
                 ...(row.details ?? {}),
                 settlement: {

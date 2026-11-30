@@ -1,10 +1,53 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
+import { deleteOldMatches } from '@/lib/db/cleanup';
 import { syncResults } from '@/lib/sync-results';
 import { isCronRequestAuthorized } from '@/lib/cron-auth';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
+
+interface RetentionResult {
+    enabled: boolean;
+    days: number;
+    before: string | null;
+    deleted: number;
+    error?: string;
+}
+
+/** Automatic retention: unpublished rows older than MATCH_RETENTION_DAYS
+ * (default 3; 0 disables). Published tips are never auto-deleted. Uses the
+ * same guarded deleteOldMatches function as the admin cleanup card. */
+async function runRetention(db: NonNullable<ReturnType<typeof createDb>>): Promise<RetentionResult> {
+    const raw = process.env.MATCH_RETENTION_DAYS ?? '3';
+    const parsed = Number(raw);
+    const days = Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 3;
+    if (days === 0) return { enabled: false, days, before: null, deleted: 0 };
+    const before = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    try {
+        const preview = await deleteOldMatches(db, {
+            before,
+            scopes: ['unpublished'],
+            dryRun: true,
+        });
+        const result = await deleteOldMatches(db, {
+            before,
+            scopes: ['unpublished'],
+            dryRun: false,
+            confirm: 'DELETE',
+            expectedCount: preview.total,
+        });
+        return { enabled: true, days, before, deleted: result.deleted };
+    } catch (error) {
+        return {
+            enabled: true,
+            days,
+            before,
+            deleted: 0,
+            error: error instanceof Error ? error.message : 'Retention failed',
+        };
+    }
+}
 
 // GET /api/cron/sync-results — once-a-day job (Vercel Cron, registered in
 // vercel.json). Settles finished fixture results into the matches table.
@@ -22,14 +65,27 @@ export async function GET(req: Request) {
         return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
     }
 
+    // Keep retention independent of a results-sync failure: stale unpublished
+    // rows still need pruning even when the API/database hiccups.
+    let result: Awaited<ReturnType<typeof syncResults>> | null = null;
+    let syncError: string | null = null;
     try {
-        const result = await syncResults(db, { force: true });
-        return NextResponse.json({ ok: true, ...result });
+        result = await syncResults(db, { force: true });
     } catch (error) {
+        syncError = error instanceof Error ? error.message : String(error);
         console.error('[Cron Sync Results] Failed:', error);
-        return NextResponse.json(
-            { ok: false, error: error instanceof Error ? error.message : String(error) },
-            { status: 500 },
-        );
     }
+    const retention = await runRetention(db);
+    const errors = [...(result?.errors ?? []), syncError, retention.error].filter(
+        (message): message is string => typeof message === 'string' && message.length > 0,
+    );
+    return NextResponse.json(
+        {
+            ok: errors.length === 0,
+            ...(result ?? {}),
+            retention,
+            ...(errors.length > 0 ? { error: errors.join('; ') } : {}),
+        },
+        { status: errors.length > 0 ? 500 : 200 },
+    );
 }

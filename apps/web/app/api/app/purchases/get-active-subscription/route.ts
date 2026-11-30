@@ -4,6 +4,7 @@ import { createDb } from '@/lib/db/client';
 import { getActiveSubscription } from '@/lib/db/purchases';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
 // Port of the Convex `purchases.getActiveSubscription` query the mobile app calls.
 export async function GET(request: Request) {

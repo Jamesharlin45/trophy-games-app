@@ -32,7 +32,7 @@ export async function POST(req: Request) {
             approveVip,
         });
 
-        return NextResponse.json(result);
+        return NextResponse.json(result, { status: result.success ? 200 : 409 });
     } catch (error) {
         console.error('[Analysis API] Approve failed:', error);
         return NextResponse.json({ error: error instanceof Error ? error.message : 'Approval failed' }, { status: 500 });

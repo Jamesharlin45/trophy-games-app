@@ -41,14 +41,17 @@ export async function POST(req: Request) {
             return NextResponse.json({ error: 'matchId and aiPrediction.prediction are required' }, { status: 400 });
         }
 
-        const confidence = Number(aiPrediction.confidence);
-        if (isNaN(confidence) || confidence < 1 || confidence > 100) {
+        const rawConfidence = aiPrediction.confidence;
+        const confidence = rawConfidence === undefined || rawConfidence === null || rawConfidence === ('' as unknown)
+            ? undefined
+            : Number(rawConfidence);
+        if (confidence !== undefined && (isNaN(confidence) || confidence < 1 || confidence > 100)) {
             return NextResponse.json({ error: 'confidence must be a number between 1 and 100' }, { status: 400 });
         }
 
         await saveAIPrediction(db, matchId, {
             prediction: String(aiPrediction.prediction).trim(),
-            confidence,
+            confidence: confidence ?? 50,
             reasoning: Array.isArray(aiPrediction.reasoning) ? aiPrediction.reasoning : [],
             suggestedBet: aiPrediction.suggestedBet ? String(aiPrediction.suggestedBet).trim() : undefined,
         });

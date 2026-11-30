@@ -42,7 +42,6 @@ interface FormState {
     score: string;
     // AI Prediction fields
     prediction: string;
-    confidence: string;
     suggestedBet: string;
     reasoning: string;
 }
@@ -70,7 +69,6 @@ const DEFAULT_FORM: FormState = {
     isTrending: false,
     score: '',
     prediction: '',
-    confidence: '',
     suggestedBet: '',
     reasoning: '',
 };
@@ -134,7 +132,6 @@ export default function AddMatchPage() {
                     isTrending: form.isTrending,
                     score: form.score || undefined,
                     prediction: form.prediction || undefined,
-                    confidence: form.confidence ? Number(form.confidence) : undefined,
                     suggestedBet: form.suggestedBet || undefined,
                     reasoning: form.reasoning || undefined,
                 }),
@@ -426,18 +423,6 @@ export default function AddMatchPage() {
                             />
                         </div>
                         <div>
-                            <label className={labelClass}>Confidence %</label>
-                            <input
-                                type="number"
-                                min="1"
-                                max="100"
-                                value={form.confidence}
-                                onChange={set('confidence')}
-                                placeholder="e.g. 85"
-                                className={inputClass}
-                            />
-                        </div>
-                        <div>
                             <label className={labelClass}>Suggested Bet</label>
                             <input
                                 type="text"
@@ -499,7 +484,6 @@ export default function AddMatchPage() {
                                 <div className="flex items-center gap-2 text-xs text-purple-600 dark:text-purple-400 mb-1">
                                     <Brain size={12} />
                                     <span className="font-bold">AI Prediction</span>
-                                    {form.confidence && <span className="ml-auto font-mono">{form.confidence}% confidence</span>}
                                 </div>
                                 <p className="text-sm text-zinc-700 dark:text-zinc-300">{form.prediction}</p>
                                 {form.suggestedBet && (

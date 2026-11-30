@@ -19,7 +19,7 @@ interface Match {
     matchType?: string;
     aiPrediction?: {
         prediction: string;
-        confidence: number;
+        confidence?: number;
         reasoning: string[];
         suggestedBet?: string;
     };
@@ -27,14 +27,12 @@ interface Match {
 
 interface PredictionForm {
     prediction: string;
-    confidence: number;
     suggestedBet: string;
     reasoning: string;
 }
 
 const DEFAULT_FORM: PredictionForm = {
     prediction: '',
-    confidence: 75,
     suggestedBet: '',
     reasoning: '',
 };
@@ -89,7 +87,6 @@ export default function AdminPredictionsPage() {
         if (match.aiPrediction) {
             return {
                 prediction: match.aiPrediction.prediction || '',
-                confidence: match.aiPrediction.confidence || 75,
                 suggestedBet: match.aiPrediction.suggestedBet || '',
                 reasoning: (match.aiPrediction.reasoning || []).join('\n'),
             };
@@ -110,10 +107,6 @@ export default function AdminPredictionsPage() {
             toast.error('Prediction text is required');
             return;
         }
-        if (form.confidence < 1 || form.confidence > 100) {
-            toast.error('Confidence must be between 1 and 100');
-            return;
-        }
 
         setSaving(match._id);
         try {
@@ -124,7 +117,6 @@ export default function AdminPredictionsPage() {
                     matchId: match.id,
                     aiPrediction: {
                         prediction: form.prediction.trim(),
-                        confidence: Number(form.confidence),
                         suggestedBet: form.suggestedBet.trim() || undefined,
                         reasoning: form.reasoning.trim()
                             ? form.reasoning.trim().split('\n').map(l => l.trim()).filter(Boolean)
@@ -143,7 +135,6 @@ export default function AdminPredictionsPage() {
                     ? {
                         ...m, aiPrediction: {
                             prediction: form.prediction.trim(),
-                            confidence: Number(form.confidence),
                             suggestedBet: form.suggestedBet.trim() || undefined,
                             reasoning: form.reasoning.trim()
                                 ? form.reasoning.trim().split('\n').map(l => l.trim()).filter(Boolean)
@@ -302,7 +293,6 @@ export default function AdminPredictionsPage() {
                                                 {match.aiPrediction!.prediction.length > 14
                                                     ? match.aiPrediction!.prediction.slice(0, 14) + '…'
                                                     : match.aiPrediction!.prediction}
-                                                <span className="opacity-60">· {match.aiPrediction!.confidence}%</span>
                                             </span>
                                         ) : (
                                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-orange-100 text-orange-600 dark:bg-orange-900/30 dark:text-orange-400">
@@ -342,23 +332,6 @@ export default function AdminPredictionsPage() {
                                                             <option key={t} value={t}>{t}</option>
                                                         ))}
                                                     </select>
-                                                </div>
-                                            </div>
-
-                                            {/* Confidence */}
-                                            <div>
-                                                <label className="block text-xs font-semibold text-zinc-600 dark:text-zinc-400 mb-1.5">
-                                                    Confidence: <span className="text-blue-500 font-bold">{form.confidence}%</span>
-                                                </label>
-                                                <input
-                                                    type="range"
-                                                    min={1} max={100}
-                                                    value={form.confidence}
-                                                    onChange={e => updateForm(match._id, 'confidence', Number(e.target.value))}
-                                                    className="w-full accent-blue-500"
-                                                />
-                                                <div className="flex justify-between text-[10px] text-zinc-400 mt-0.5">
-                                                    <span>1%</span><span>50%</span><span>100%</span>
                                                 </div>
                                             </div>
 

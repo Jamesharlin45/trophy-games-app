@@ -9,6 +9,9 @@ import { getDeviceDisplayCode, isLegacyDeviceId } from '@/lib/device-id';
 interface TokenEmailStatus {
     status: 'pending' | 'sent' | 'failed' | 'none';
     lastError?: string;
+    toEmailMasked?: string;
+    providerResponse?: string;
+    messageId?: string;
 }
 
 interface Token {
@@ -30,12 +33,28 @@ interface Token {
     emailStatus: TokenEmailStatus;
 }
 
+interface EmailFailure {
+    createdAt: string | null;
+    error: string;
+    providerResponse: string;
+}
+
 interface EmailStatusData {
     pending: number;
     sent: number;
     failed: number;
     lastErrors: string[];
+    lastFailures: EmailFailure[];
     config: Record<'SMTP_HOST' | 'SMTP_PORT' | 'SMTP_USER' | 'SMTP_PASS' | 'MAIL_FROM', boolean>;
+    smtp: {
+        environment: string;
+        host: string;
+        port: number | null;
+        secure: boolean;
+        smtpUserMasked: string;
+        mailFromMasked: string;
+        warnings: string[];
+    };
 }
 
 interface LegacyStats {
@@ -284,9 +303,22 @@ export default function AdminTokensPage() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ to: testEmail.trim() }),
             });
-            const data = (await res.json().catch(() => null)) as { error?: string } | null;
+            const data = (await res.json().catch(() => null)) as {
+                error?: string;
+                to?: string;
+                response?: string;
+                messageId?: string;
+                rejected?: string[];
+                warnings?: string[];
+            } | null;
             if (!res.ok || data?.error) throw new Error(data?.error || 'Test email failed');
-            toast.success('Test email sent');
+            const details = [
+                data?.to ? `to ${data.to}` : '',
+                data?.messageId ? `id ${data.messageId}` : '',
+                data?.response ? data.response : '',
+            ].filter(Boolean).join(' · ');
+            toast.success(`Test email accepted${details ? ` — ${details}` : ''}`);
+            for (const warning of data?.warnings ?? []) toast.warning(warning);
         } catch (e) {
             toast.error(e instanceof Error ? e.message : 'Test email failed');
         } finally {
@@ -374,13 +406,33 @@ export default function AdminTokensPage() {
                                 </div>
                             </div>
                         </div>
-                        {emailStatus.lastErrors.length > 0 && (
+                        <div className="grid gap-1 text-xs text-zinc-500 dark:text-zinc-400">
+                            <div>Environment: <span className="font-semibold text-zinc-700 dark:text-zinc-200">{emailStatus.smtp.environment}</span></div>
+                            <div>Connecting to: <span className="font-semibold text-zinc-700 dark:text-zinc-200">{emailStatus.smtp.host || '—'}:{emailStatus.smtp.port ?? '—'}</span> ({emailStatus.smtp.secure ? 'implicit TLS' : 'STARTTLS'})</div>
+                            <div>Login: <span className="font-semibold text-zinc-700 dark:text-zinc-200">{emailStatus.smtp.smtpUserMasked || '—'}</span> · From: <span className="font-semibold text-zinc-700 dark:text-zinc-200">{emailStatus.smtp.mailFromMasked || '—'}</span></div>
+                        </div>
+                        {emailStatus.smtp.warnings.length > 0 && (
                             <div className="space-y-1">
-                                <div className="text-xs font-medium text-zinc-500">Last 5 errors</div>
-                                {emailStatus.lastErrors.map((error, i) => (
-                                    <div key={i} className="flex items-start gap-2 text-xs text-red-500 break-words">
+                                {emailStatus.smtp.warnings.map((warning, i) => (
+                                    <div key={i} className="flex items-start gap-2 text-xs text-amber-600 dark:text-amber-400">
                                         <AlertTriangle size={12} className="mt-0.5 shrink-0" />
-                                        <span>{error}</span>
+                                        <span>{warning}</span>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                        {emailStatus.lastFailures.length > 0 && (
+                            <div className="space-y-1">
+                                <div className="text-xs font-medium text-zinc-500">Last 5 failures</div>
+                                {emailStatus.lastFailures.map((failure, i) => (
+                                    <div key={i} className="space-y-0.5 text-xs text-red-500 break-words">
+                                        <div className="flex items-start gap-2">
+                                            <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+                                            <span>{failure.error}</span>
+                                        </div>
+                                        {failure.providerResponse && (
+                                            <div className="pl-5 text-zinc-400">Provider: {failure.providerResponse}</div>
+                                        )}
                                     </div>
                                 ))}
                             </div>
@@ -538,6 +590,19 @@ export default function AdminTokensPage() {
                                                     : token.emailStatus.status === 'failed'
                                                         ? <span className="inline-flex items-center gap-1 text-xs text-red-500" title={token.emailStatus.lastError || 'Email failed'}><XCircle size={12} />Failed{token.emailStatus.lastError ? ` — ${token.emailStatus.lastError}` : ''}</span>
                                                         : <span className="text-xs text-zinc-400">None</span>}
+                                            {(token.emailStatus.toEmailMasked || token.emailMasked) && (
+                                                <div className="mt-1 text-[10px] text-zinc-400">
+                                                    To: {token.emailStatus.toEmailMasked ?? token.emailMasked}
+                                                </div>
+                                            )}
+                                            {token.emailStatus.messageId && (
+                                                <div className="mt-0.5 text-[10px] text-zinc-400">ID: {token.emailStatus.messageId}</div>
+                                            )}
+                                            {token.emailStatus.providerResponse && (
+                                                <div className="mt-0.5 text-[10px] text-zinc-400 max-w-40 truncate" title={token.emailStatus.providerResponse}>
+                                                    Provider: {token.emailStatus.providerResponse}
+                                                </div>
+                                            )}
                                         </td>
                                         <td className="px-4 py-3 text-center">
                                             {token.revokedAt

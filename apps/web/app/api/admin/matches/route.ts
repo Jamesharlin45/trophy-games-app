@@ -63,7 +63,12 @@ export async function POST(req: Request) {
             );
         }
 
-        const matchId = `manual-${Date.now()}`;
+        const fixtureIdRaw = Number(body.fixtureId);
+        const fixtureId = body.fixtureId !== undefined && body.fixtureId !== null && body.fixtureId !== ''
+            && Number.isSafeInteger(fixtureIdRaw) && fixtureIdRaw > 0
+            ? fixtureIdRaw
+            : null;
+        const matchId = fixtureId !== null ? `af-${fixtureId}` : `manual-${Date.now()}`;
         const odds = homeOdds ? {
             home: String(homeOdds),
             away: String(awayOdds || ''),
@@ -102,14 +107,20 @@ export async function POST(req: Request) {
             };
         }
 
-        const newMatchId = await createMatch(db, {
-            id: matchId,
-            homeTeam: String(homeTeam),
-            awayTeam: String(awayTeam),
-            league: String(league),
-            timestamp: String(timestamp),
-            status: readString(status) || 'Scheduled',
-            score: readString(score) || '0-0',
+        const homeTeamText = String(homeTeam);
+        const awayTeamText = String(awayTeam);
+        const leagueText = String(league);
+        const timestampText = String(timestamp);
+        const statusText = readString(status) || 'Scheduled';
+        const scoreText = readString(score) || '0-0';
+
+        const fields: MatchUpdateFields = {
+            homeTeam: homeTeamText,
+            awayTeam: awayTeamText,
+            league: leagueText,
+            timestamp: timestampText,
+            status: statusText,
+            score: scoreText,
             homeScore: homeScore != null ? Number(homeScore) : undefined,
             awayScore: awayScore != null ? Number(awayScore) : undefined,
             matchType: readString(matchType) ? (readString(matchType) as MatchUpdateFields['matchType']) : 'unassigned',
@@ -121,9 +132,42 @@ export async function POST(req: Request) {
             isTrending: isTrending === true,
             odds,
             aiPrediction,
-        });
+        };
 
-        return NextResponse.json({ success: true, matchId: newMatchId });
+        // Picking a fixture when its af-* row already exists (the normal case
+        // after a fixture sync) publishes that row instead of failing on the
+        // unique external_id constraint.
+        if (fixtureId !== null) {
+            const existing = await getById(db, matchId);
+            if (existing) {
+                await updateMatch(db, existing.id, fields);
+                return NextResponse.json({ success: true, matchId: existing.id });
+            }
+        }
+
+        // `fields` uses the optional update shape; spell out the required
+        // create columns so every value is a definite string at this point.
+        await createMatch(db, {
+            id: matchId,
+            league: leagueText,
+            homeTeam: homeTeamText,
+            awayTeam: awayTeamText,
+            timestamp: timestampText,
+            status: statusText,
+            score: scoreText,
+            homeScore: homeScore != null ? Number(homeScore) : undefined,
+            awayScore: awayScore != null ? Number(awayScore) : undefined,
+            matchType: fields.matchType,
+            leagueLogo: fields.leagueLogo,
+            homeTeamLogo: fields.homeTeamLogo,
+            awayTeamLogo: fields.awayTeamLogo,
+            country: fields.country,
+            countryFlag: fields.countryFlag,
+            isTrending: fields.isTrending,
+            odds: fields.odds ?? undefined,
+            aiPrediction: fields.aiPrediction,
+        });
+        return NextResponse.json({ success: true, matchId });
     } catch (error) {
         console.error('[Admin Matches API] Failed to create match:', error);
         return NextResponse.json({
@@ -250,6 +294,24 @@ export async function PUT(req: Request) {
         }
 
         await updateMatch(db, matchId, updates);
+
+        // Linking an existing manual row to a picked fixture makes it
+        // discoverable by the results sync. Clearing the id is not supported
+        // here: it would silently detach an already-settled tip.
+        if (has('fixtureId') && payload.fixtureId !== null && payload.fixtureId !== '') {
+            const id = Number(payload.fixtureId);
+            if (!Number.isSafeInteger(id) || id <= 0) {
+                return NextResponse.json({ error: 'fixtureId must be a positive integer' }, { status: 400 });
+            }
+            const stored = await getById(db, matchId);
+            if (!stored) throw new Error(`Match ${matchId} not found`);
+            const { error: linkError } = await db
+                .from('matches')
+                .update({ external_id: `af-${id}` })
+                .eq('id', stored._id);
+            if (linkError) throw new Error(linkError.message);
+        }
+
         return NextResponse.json({ success: true, matchId });
     } catch (error) {
         console.error('[Admin Matches API] Failed to update match:', error);

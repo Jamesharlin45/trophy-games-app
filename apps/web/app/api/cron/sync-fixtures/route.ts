@@ -15,6 +15,16 @@ export async function GET(req: Request) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
     }
 
-    const summary = await syncFixtures();
-    return NextResponse.json(summary);
+    try {
+        const summary = await syncFixtures();
+        const hasErrors = summary.errors.length > 0;
+        return NextResponse.json(
+            { ok: !hasErrors, ...summary, ...(hasErrors ? { error: summary.errors.join('; ') } : {}) },
+            { status: hasErrors ? 500 : 200 },
+        );
+    } catch (error) {
+        console.error('[Cron Sync Fixtures] Failed:', error);
+        const message = error instanceof Error ? error.message : String(error);
+        return NextResponse.json({ ok: false, error: message, errors: [message] }, { status: 500 });
+    }
 }

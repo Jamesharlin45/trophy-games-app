@@ -97,6 +97,28 @@ interface CacheEntry {
 const cache = new Map<string, CacheEntry>();
 const inflight = new Map<string, Promise<ApiFootballFixture[]>>();
 
+// Last rate-limit budget reported by the API, remembered for the UTC day in
+// which it was seen. Callers (notably the results sync) use this to avoid an
+// extra budget probe request; no key or header value is logged.
+let rateLimitDay: string | null = null;
+let rateLimitRemaining: number | null = null;
+
+function rememberRateLimit(value: number | null): void {
+    const day = new Date().toISOString().slice(0, 10);
+    if (day !== rateLimitDay) {
+        rateLimitDay = day;
+        rateLimitRemaining = null;
+    }
+    if (value !== null) rateLimitRemaining = value;
+}
+
+/** Remaining API-Football requests for today, as last reported by the API.
+ * Returns null until a response with the header has been seen today. */
+export function getRateLimitRemaining(): number | null {
+    const day = new Date().toISOString().slice(0, 10);
+    return day === rateLimitDay ? rateLimitRemaining : null;
+}
+
 function isToday(date: string): boolean {
     const now = new Date();
     const todayUtc = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}`;
@@ -215,6 +237,7 @@ async function loadFromApi(date: string): Promise<FixturesFetchResult> {
     }
 
     const rateLimitRemaining = parseRateLimitRemaining(res.headers.get('x-ratelimit-requests-remaining'));
+    rememberRateLimit(rateLimitRemaining);
 
     // Free plans report out-of-range dates and plan limits as JSON errors,
     // sometimes with HTTP 403. readApiFootballResponse checks them first.
@@ -311,6 +334,7 @@ export async function fetchFixtureResults(ids: number[]): Promise<ApiFootballFix
             throw new ApiFootballError(`Failed to reach API-Football: ${reason}`, 'API_FAILURE');
         }
 
+        rememberRateLimit(parseRateLimitRemaining(res.headers.get('x-ratelimit-requests-remaining')));
         const body = await readApiFootballResponse<RawFixtureResult>(
             res,
             `fixtures by id (${batch.length})`,

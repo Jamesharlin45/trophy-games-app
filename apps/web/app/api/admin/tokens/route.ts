@@ -16,12 +16,13 @@ import {
     maskEmail,
     normalizeEmail,
     recordEmailFailure,
+    sendDueEmails,
 } from '@/lib/db/email-outbox';
 import { redactSmtpSecrets } from '@/lib/email-diagnostics';
-import { scheduleTokenEmail } from '@/lib/email-opportunistic';
 import { isValidDeviceId } from '@/lib/device-id';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
 function generateToken(type: string): string {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -81,6 +82,9 @@ export async function GET() {
                         ...(status.lastError
                             ? { lastError: redactSmtpSecrets(status.lastError) }
                             : {}),
+                        ...(status.providerResponse
+                            ? { providerResponse: redactSmtpSecrets(status.providerResponse) }
+                            : {}),
                     },
                 };
             }),
@@ -112,12 +116,14 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Invalid device id' }, { status: 400 });
         }
 
-        // When a token is created for a manual request, prefill the address
-        // from that request unless the admin typed a different one.
+        // A token created for a manual request always mails the address stored
+        // on that request. The admin may type one only when the request has
+        // none, and it is still validated/normalised before queueing.
         let toEmail = typeof email === 'string' ? normalizeEmail(email) : '';
-        if (!toEmail && requestId) {
+        if (requestId) {
             const req = (await getAllRequests(db)).find((item) => item._id === requestId);
-            toEmail = normalizeEmail(req?.email ?? '');
+            const storedEmail = normalizeEmail(req?.email ?? '');
+            if (storedEmail) toEmail = storedEmail;
         }
         if (toEmail && !isValidEmail(toEmail)) {
             return NextResponse.json({ error: 'Invalid email address' }, { status: 400 });
@@ -127,6 +133,8 @@ export async function POST(request: Request) {
         await createToken(db, { token, deviceId, username, type, matchId, expiresAt });
 
         let queued: Awaited<ReturnType<typeof enqueueTokenEmail>> | null = null;
+        let emailStatus: 'sent' | 'queued' | 'failed' | undefined;
+        let emailError: string | undefined;
         if (toEmail) {
             try {
                 queued = await enqueueTokenEmail(db, {
@@ -148,18 +156,51 @@ export async function POST(request: Request) {
                     expiresAt,
                     requestId: requestId ?? null,
                     reason,
-                });
+                }).catch(() => undefined);
                 queued = { success: false, reason };
             }
+
+            if (queued.success) {
+                try {
+                    await sendDueEmails(db, { token, limit: 5 });
+                } catch (error) {
+                    const reason = redactSmtpSecrets(
+                        error instanceof Error ? error.message : 'Failed to send email',
+                    );
+                    await recordEmailFailure(db, {
+                        token,
+                        toEmail,
+                        tier: type,
+                        expiresAt,
+                        requestId: requestId ?? null,
+                        reason,
+                    }).catch(() => undefined);
+                    queued = { success: false, reason };
+                }
+            }
+
+            if (queued.success) {
+                const statuses = await getEmailStatusesForTokens(db, [token]);
+                const status = statuses.get(token)?.status;
+                if (status === 'sent') {
+                    emailStatus = 'sent';
+                } else {
+                    emailStatus = 'failed';
+                    emailError = redactSmtpSecrets(statuses.get(token)?.lastError ?? 'Email was not accepted by the mail server');
+                }
+            } else {
+                emailStatus = 'failed';
+                emailError = redactSmtpSecrets(queued.reason);
+            }
         }
-        if (queued?.success) scheduleTokenEmail(token);
 
         return NextResponse.json({
             success: true,
             token,
-            ...(queued ? { emailQueued: queued.success } : {}),
+            ...(queued ? { emailQueued: emailStatus === 'sent' } : {}),
             ...(toEmail ? { email: maskEmail(toEmail) } : {}),
-            ...(queued && !queued.success ? { emailError: redactSmtpSecrets(queued.reason) } : {}),
+            ...(emailStatus ? { emailStatus } : {}),
+            ...(emailError ? { emailError } : {}),
         });
     } catch (error) {
         console.error('[API] Create token failed:', error instanceof Error ? error.message : 'unknown error');

@@ -38,9 +38,16 @@ export async function GET(req: Request) {
     let ok = true;
     for (const date of [today, tomorrow]) {
         try {
-            results.push(await syncFixtures(db, date));
+            const summary = await syncFixtures(db, date);
+            if (summary.errors.length > 0) {
+                ok = false;
+                results.push({ ...summary, error: summary.errors.join('; ') });
+            } else {
+                results.push(summary);
+            }
         } catch (error) {
             ok = false;
+            const message = error instanceof Error ? error.message : String(error);
             results.push({
                 date,
                 fetched: 0,
@@ -48,12 +55,12 @@ export async function GET(req: Request) {
                 updated: 0,
                 skipped: 0,
                 syncedAt: null,
-                errors: [],
+                errors: [message],
                 remaining: null,
-                error: error instanceof Error ? error.message : String(error),
+                error: message,
             });
         }
     }
 
-    return NextResponse.json({ ok, results });
+    return NextResponse.json({ ok, results }, { status: ok ? 200 : 500 });
 }

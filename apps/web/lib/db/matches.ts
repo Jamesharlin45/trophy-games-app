@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { LeagueInfo, MatchData } from '@trophy-games/shared';
+import { isUnpublishedPick } from '../match-utils';
 import { createAlert } from './alerts';
 import type {
     AiPrediction,
@@ -221,11 +222,11 @@ export interface AppMatchQueryOptions {
  * (tier = 'unassigned' AND external_id LIKE 'af-%'). NULL tier / external id
  * rows are kept, and so is every other tier.
  */
-const EXCLUDE_UNPUBLISHED_PICKS_FILTER =
-    'tier.is.null,tier.neq.unassigned,external_id.is.null,not.and(tier.eq.unassigned,external_id.like.af-*)';
+export const EXCLUDE_UNPUBLISHED_PICKS_FILTER =
+    'tier.is.null,tier.neq.unassigned,external_id.is.null,not.and(tier.eq.unassigned,or(external_id.like.af-*,external_id.like.fixture-*))';
 
-function isUnpublishedPick(row: MatchRow): boolean {
-    return row.tier === 'unassigned' && typeof row.external_id === 'string' && row.external_id.startsWith('af-');
+function rowIsUnpublishedPick(row: MatchRow): boolean {
+    return isUnpublishedPick(row.tier, row.external_id);
 }
 
 /** api.matches.getAll — newest first, capped at `limit`. */
@@ -238,9 +239,10 @@ export async function getAll(
     const query = options?.excludeUnpublishedPicks
         ? base.or(EXCLUDE_UNPUBLISHED_PICKS_FILTER)
         : base;
-    const { data } = await query
+    const { data, error } = await query
         .order('kickoff', { ascending: false })
         .limit(limit);
+    if (error) throw new Error(`Failed to load matches: ${error.message}`);
     return withoutVoid(mapMatches((data ?? []) as MatchRow[]), options?.excludeVoid);
 }
 
@@ -251,17 +253,19 @@ export async function getById(
     matchId: string,
     options?: AppMatchQueryOptions,
 ): Promise<DbMatch | null> {
-    const { data } = await db.from('matches').select('*').eq('external_id', matchId).limit(1);
+    const { data, error } = await db.from('matches').select('*').eq('external_id', matchId).limit(1);
+    if (error) throw new Error(`Failed to load match ${matchId}: ${error.message}`);
     if (data && data.length > 0) {
         const row = data[0] as MatchRow;
-        if (options?.excludeUnpublishedPicks && isUnpublishedPick(row)) return null;
+        if (options?.excludeUnpublishedPicks && rowIsUnpublishedPick(row)) return null;
         const mapped = mapMatch(row);
         return options?.excludeVoid && isVoidOutcome(mapped) ? null : mapped;
     }
     const byRowId = await db.from('matches').select('*').eq('id', matchId).limit(1);
+    if (byRowId.error) throw new Error(`Failed to load match ${matchId}: ${byRowId.error.message}`);
     if (byRowId.data && byRowId.data.length > 0) {
         const row = byRowId.data[0] as MatchRow;
-        if (options?.excludeUnpublishedPicks && isUnpublishedPick(row)) return null;
+        if (options?.excludeUnpublishedPicks && rowIsUnpublishedPick(row)) return null;
         const mapped = mapMatch(row);
         return options?.excludeVoid && isVoidOutcome(mapped) ? null : mapped;
     }
@@ -278,9 +282,10 @@ export async function getByDate(
     const query = options?.excludeUnpublishedPicks
         ? base.or(EXCLUDE_UNPUBLISHED_PICKS_FILTER)
         : base;
-    const { data } = await query
+    const { data, error } = await query
         .order('kickoff', { ascending: false })
         .limit(100);
+    if (error) throw new Error(`Failed to load matches by date: ${error.message}`);
     return withoutVoid(mapMatches((data ?? []) as MatchRow[]), options?.excludeVoid);
 }
 
@@ -297,9 +302,10 @@ export async function getByTypeAndDate(
     const query = options?.excludeUnpublishedPicks
         ? base.or(EXCLUDE_UNPUBLISHED_PICKS_FILTER)
         : base;
-    const { data } = await query
+    const { data, error } = await query
         .order('kickoff', { ascending: false })
         .limit(limit);
+    if (error) throw new Error(`Failed to load matches by type/date: ${error.message}`);
     return withoutVoid(mapMatches((data ?? []) as MatchRow[]), options?.excludeVoid);
 }
 
@@ -307,14 +313,15 @@ export async function getByTypeAndDate(
  * external id starting 'af-' and tier 'unassigned', i.e. exactly the set the
  * mobile endpoints exclude (see excludeUnpublishedPicks). Newest first. */
 export async function getUnpublishedFixtures(db: SupabaseClient, date: string): Promise<DbMatch[]> {
-    const { data } = await db
+    const { data, error } = await db
         .from('matches')
         .select('*')
         .eq('match_date', date)
         .eq('tier', 'unassigned')
-        .like('external_id', 'af-%')
+        .or('external_id.like.af-*,external_id.like.fixture-*')
         .order('kickoff', { ascending: false })
         .limit(100);
+    if (error) throw new Error(`Failed to load unpublished fixtures: ${error.message}`);
     return mapMatches((data ?? []) as MatchRow[]);
 }
 
@@ -325,12 +332,13 @@ export async function getHistory(
     limit = 100,
     options?: AppMatchQueryOptions,
 ): Promise<DbMatch[]> {
-    const { data } = await db
+    const { data, error } = await db
         .from('matches')
         .select('*')
         .or('status.eq.Finished,status.eq.FT,is_history.eq.true')
         .order('kickoff', { ascending: false })
         .limit(limit);
+    if (error) throw new Error(`Failed to load match history: ${error.message}`);
     return withoutVoid(mapMatches((data ?? []) as MatchRow[]), options?.excludeVoid);
 }
 
@@ -341,12 +349,13 @@ export async function getPublishedFinishedMatches(
     db: SupabaseClient,
     options?: AppMatchQueryOptions,
 ): Promise<DbMatch[]> {
-    const { data } = await db
+    const { data, error } = await db
         .from('matches')
         .select('*')
         .or('status.eq.Finished,status.eq.FT,is_history.eq.true')
         .order('match_date', { ascending: false })
         .limit(1000);
+    if (error) throw new Error(`Failed to load published finished matches: ${error.message}`);
     return withoutVoid(
         mapMatches((data ?? []) as MatchRow[]).filter(
             (m) => (m.matchType === 'free' || m.matchType === 'vip' || m.matchType === 'paid') && Boolean(m.aiPrediction),
@@ -542,7 +551,8 @@ async function fireCreateAlerts(db: SupabaseClient, match: CreateMatchInput): Pr
 export async function deleteMatch(db: SupabaseClient, matchId: string): Promise<{ success: true }> {
     const existing = await getById(db, matchId);
     if (!existing) throw new Error(`Match with id ${matchId} not found`);
-    await db.from('matches').delete().eq('id', existing._id);
+    const { error } = await db.from('matches').delete().eq('id', existing._id);
+    if (error) throw new Error(`Failed to delete match ${matchId}: ${error.message}`);
     return { success: true };
 }
 
@@ -562,7 +572,8 @@ export async function updateMatchType(
         // Pre-change type. Convex compared the new type against the
         // pre-patch document value before firing alerts.
         const previousTier = existing.matchType;
-        await db.from('matches').update({ tier: matchType }).eq('id', existing._id);
+        const { error } = await db.from('matches').update({ tier: matchType }).eq('id', existing._id);
+        if (error) throw new Error(`Failed to update match type for ${matchId}: ${error.message}`);
 
         // Port of Convex matches.updateMatchType: when the type changes to
         // a tip tier, the corresponding "New ... Prediction" alert is fired
@@ -607,7 +618,8 @@ async function fireMatchTypeChangeAlerts(
 }
 
 /** api.matches.saveAIPrediction — stamp + store the prediction (upserting a
- * proxy match first when needed). */
+ * proxy match first when needed). Throws when the match cannot be found or
+ * the database write fails, so callers never report success on a no-op. */
 export async function saveAIPrediction(
     db: SupabaseClient,
     matchId: string,
@@ -616,10 +628,14 @@ export async function saveAIPrediction(
 ): Promise<void> {
     let existing = await getById(db, matchId);
     if (!existing && match) existing = await insertProxyMatch(db, match);
-    if (existing) {
-        await db.from('matches').update({
-            ai_prediction: { ...aiPrediction, generatedAt: new Date().toISOString() },
-        }).eq('id', existing._id);
+    if (!existing) {
+        throw new Error(`Cannot save prediction: match ${matchId} not found`);
+    }
+    const { error } = await db.from('matches').update({
+        ai_prediction: { ...aiPrediction, generatedAt: new Date().toISOString() },
+    }).eq('id', existing._id);
+    if (error) {
+        throw new Error(`Failed to save prediction for ${matchId}: ${error.message}`);
     }
 }
 
@@ -674,13 +690,15 @@ export async function saveAll(db: SupabaseClient, matches: MatchData[], leagues:
         }
 
         if (existing) {
-            await db.from('matches').update(updates).eq('id', existing._id);
+            const { error } = await db.from('matches').update(updates).eq('id', existing._id);
+            if (error) throw new Error(`Failed to update match ${m.id}: ${error.message}`);
         } else {
-            await db.from('matches').insert({
+            const { error } = await db.from('matches').insert({
                 external_id: m.id,
                 is_history: false,
                 ...updates,
             }).select('id');
+            if (error) throw new Error(`Failed to insert match ${m.id}: ${error.message}`);
         }
     }
 

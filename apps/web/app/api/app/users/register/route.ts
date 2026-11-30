@@ -5,6 +5,7 @@ import { registerUser } from '@/lib/db/users';
 import { isValidDeviceId } from '@/lib/device-id';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
 export async function POST(request: Request) {
     triggerDueEmailsIfDue();

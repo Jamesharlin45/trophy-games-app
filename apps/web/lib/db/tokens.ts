@@ -470,6 +470,26 @@ export async function approveMembershipRequest(
     };
 }
 
+/** Mark a membership request approved after its token email was accepted. The
+ * access_token row must already exist. This keeps "approved" from being stored
+ * when email delivery was not accepted. */
+export async function markMembershipRequestApproved(
+    db: SupabaseClient,
+    input: { requestId: string; token: string; email?: string },
+): Promise<void> {
+    const now = new Date().toISOString();
+    const { error } = await db
+        .from('membership_requests')
+        .update({
+            status: 'approved',
+            resolved_at: now,
+            issued_token: input.token,
+            ...(input.email ? { email: input.email } : {}),
+        })
+        .eq('id', input.requestId);
+    if (error) throw new Error(`Failed to mark membership request approved: ${error.message}`);
+}
+
 /** api.tokens.rejectMembershipRequest — mark rejected and stamp resolution. */
 export async function rejectMembershipRequest(db: SupabaseClient, input: { requestId: string }): Promise<{ success: boolean }> {
     await db

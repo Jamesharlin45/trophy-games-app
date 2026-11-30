@@ -296,7 +296,9 @@ CREATE TABLE IF NOT EXISTS analysis_results (
     updated_at text NULL,
     -- Per-match proposals stored while Run Analysis is in progress; matches
     -- get ai_prediction/tier only when this split is approved.
-    proposals jsonb NULL
+    proposals jsonb NULL,
+    -- Per-match outcome of the last Approve / re-publish attempt.
+    approve_report jsonb NULL
 );
 
 CREATE INDEX IF NOT EXISTS analysis_results_by_date ON analysis_results (date);
@@ -359,3 +361,30 @@ CREATE TABLE IF NOT EXISTS sync_state (
 
 -- Access rules (same as the other tables: RLS enabled, no policies).
 ALTER TABLE sync_state ENABLE ROW LEVEL SECURITY;
+
+-- ---------------------------------------------------------------------------
+-- Retention / diagnostics migration (safe to re-run).
+-- ---------------------------------------------------------------------------
+
+-- SMTP delivery evidence for the admin Email status card. Values are written
+-- by lib/db/email-outbox.ts after strict accepted/rejected validation and are
+-- already truncated/redacted before they reach the database.
+ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS provider_response text NULL;
+ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS message_id text NULL;
+
+-- The results-sync throttle marker must also exist on databases created
+-- before sync_state gained this column.
+ALTER TABLE sync_state ADD COLUMN IF NOT EXISTS results_synced_at timestamptz NULL;
+
+-- Child references used by the admin retention cleanup. Only analysis_results
+-- and alerts are cleaned up; access_tokens, purchases, membership_requests,
+-- users and email_outbox are never touched by retention.
+ALTER TABLE analysis_results ADD COLUMN IF NOT EXISTS match_id uuid NULL REFERENCES matches(id) ON DELETE CASCADE;
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS match_id uuid NULL REFERENCES matches(id) ON DELETE CASCADE;
+
+-- Publishing diagnostics. The old Convex-shaped NOT NULL columns have no
+-- default in databases created from schema.sql, which makes Run Analysis
+-- inserts fail; defaults keep them non-null without dropping any constraint.
+ALTER TABLE analysis_results ADD COLUMN IF NOT EXISTS approve_report jsonb NULL;
+ALTER TABLE analysis_results ALTER COLUMN convex_id SET DEFAULT gen_random_uuid()::text;
+ALTER TABLE analysis_results ALTER COLUMN convex_created_at SET DEFAULT now()::text;

@@ -4,6 +4,7 @@ import { createDb } from '@/lib/db/client';
 import { getAll } from '@/lib/db/matches';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
 export async function GET(request: Request) {
     triggerDueEmailsIfDue();
