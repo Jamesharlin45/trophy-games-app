@@ -27,9 +27,17 @@ export async function POST(req: Request) {
         }
 
         // Upsert the proxy match if needed, then store the prediction.
+        const rawConfidence = aiPrediction.confidence;
+        const confidence = rawConfidence === undefined || rawConfidence === null || rawConfidence === ('' as unknown)
+            ? 50
+            : Number(rawConfidence);
+        if (!Number.isFinite(confidence) || confidence < 1 || confidence > 100) {
+            return NextResponse.json({ error: 'confidence must be a number between 1 and 100' }, { status: 400 });
+        }
+
         await saveAIPrediction(db, matchId, {
             prediction: String(aiPrediction.prediction ?? ''),
-            confidence: Number(aiPrediction.confidence),
+            confidence,
             reasoning: Array.isArray(aiPrediction.reasoning) ? aiPrediction.reasoning : [],
             suggestedBet: aiPrediction.suggestedBet,
         }, match ? sanitizeProxyMatch(match) : undefined);

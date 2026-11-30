@@ -49,6 +49,42 @@ function statusBadge(status?: string): { label: string; className: string; dot?:
     return { label: (status || 'UNKNOWN').toUpperCase(), className: 'bg-amber-500 text-white' };
 }
 
+type CleanupScope = 'unpublished' | 'published_finished' | 'published_open';
+
+interface CleanupSample {
+    homeTeam: string;
+    awayTeam: string;
+    date: string | null;
+    tier: string | null;
+}
+
+interface CleanupResponse {
+    before: string;
+    dryRun: boolean;
+    total: number;
+    deleted: number;
+    error?: string;
+    scopes: Record<CleanupScope, { count: number; samples: CleanupSample[] }>;
+}
+
+interface SyncResultsResponse {
+    checked?: number;
+    finishedUpdated?: number;
+    graded?: number;
+    voided?: number;
+    ungradable?: number;
+    ungradablePicks?: string[];
+    linked?: number;
+    noExternalId?: number;
+    error?: string;
+}
+
+function utcDate(daysAgo: number): string {
+    const d = new Date();
+    d.setUTCDate(d.getUTCDate() - daysAgo);
+    return d.toISOString().slice(0, 10);
+}
+
 
 export default function MatchesPage() {
     const [matches, setMatches] = useState<MatchData[]>([]);
@@ -70,6 +106,26 @@ export default function MatchesPage() {
     const [syncMessage, setSyncMessage] = useState<string | null>(null);
     const [syncingResults, setSyncingResults] = useState(false);
     const [resultsMessage, setResultsMessage] = useState<string | null>(null);
+
+    // Retention cleanup card: preview first, then a typed DELETE confirmation.
+    const [cleanupBefore, setCleanupBefore] = useState(() => utcDate(3));
+    const [cleanupScopes, setCleanupScopes] = useState<Record<CleanupScope, boolean>>({
+        unpublished: true,
+        published_finished: false,
+        published_open: false,
+    });
+    const [cleanupPreview, setCleanupPreview] = useState<CleanupResponse | null>(null);
+    const [cleanupResult, setCleanupResult] = useState<CleanupResponse | null>(null);
+    const [cleanupError, setCleanupError] = useState<string | null>(null);
+    const [cleaning, setCleaning] = useState(false);
+
+    // Manual result entry (auto-graded from the score where possible).
+    const [resultTarget, setResultTarget] = useState<MatchData | null>(null);
+    const [resultHome, setResultHome] = useState('');
+    const [resultAway, setResultAway] = useState('');
+    const [resultOutcome, setResultOutcome] = useState<'AUTO' | 'WIN' | 'LOSS' | 'VOID'>('AUTO');
+    const [savingResult, setSavingResult] = useState(false);
+    const [resultError, setResultError] = useState<string | null>(null);
 
     // Read league prefill from URL (client-side, avoid useSearchParams Suspense issue)
     const getPrefillLeague = () => {
@@ -272,16 +328,112 @@ export default function MatchesPage() {
         setErrorMsg(null);
         try {
             const res = await fetch('/api/admin/sync-results');
-            const data = await res.json();
+            const data = (await res.json()) as SyncResultsResponse;
             if (!res.ok || data.error) {
                 throw new Error(data.error || `HTTP ${res.status}`);
             }
-            setResultsMessage(`Results synced — ${data.updated ?? 0} updated, ${data.finished ?? 0} finished, ${data.voided ?? 0} voided`);
+            const ungradablePicks = data.ungradablePicks?.length
+                ? ` (picks: ${data.ungradablePicks.join('; ')})`
+                : '';
+            setResultsMessage(
+                `Results — checked ${data.checked ?? 0}, finished ${data.finishedUpdated ?? 0}, graded ${data.graded ?? 0}, void ${data.voided ?? 0}, ungradable ${data.ungradable ?? 0}${ungradablePicks}, linked ${data.linked ?? 0}, no external id ${data.noExternalId ?? 0}`,
+            );
             await fetchMatches();
         } catch (err) {
             setErrorMsg(err instanceof Error ? err.message : 'Failed to sync results');
         } finally {
             setSyncingResults(false);
+        }
+    };
+
+    const selectedCleanupScopes = (Object.keys(cleanupScopes) as CleanupScope[])
+        .filter(scope => cleanupScopes[scope]);
+
+    const previewCleanup = async () => {
+        setCleaning(true);
+        setCleanupError(null);
+        setCleanupResult(null);
+        setCleanupPreview(null);
+        try {
+            const res = await fetch('/api/admin/matches/cleanup', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ before: cleanupBefore, scopes: selectedCleanupScopes, dryRun: true }),
+            });
+            const data = (await res.json()) as CleanupResponse;
+            if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+            setCleanupPreview(data);
+        } catch (err) {
+            setCleanupError(err instanceof Error ? err.message : 'Preview failed');
+        } finally {
+            setCleaning(false);
+        }
+    };
+
+    const runCleanup = async () => {
+        if (!cleanupPreview || cleanupPreview.total === 0) return;
+        const confirmation = window.prompt(`Type DELETE to permanently remove ${cleanupPreview.total} match(es):`);
+        if (confirmation !== 'DELETE') return;
+        setCleaning(true);
+        setCleanupError(null);
+        setCleanupResult(null);
+        try {
+            const res = await fetch('/api/admin/matches/cleanup', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    before: cleanupBefore,
+                    scopes: selectedCleanupScopes,
+                    dryRun: false,
+                    confirm: 'DELETE',
+                    expectedCount: cleanupPreview.total,
+                }),
+            });
+            const data = (await res.json()) as CleanupResponse;
+            if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+            setCleanupResult(data);
+            setCleanupPreview(null);
+            await fetchMatches();
+            await fetchUnpublishedFixtures();
+        } catch (err) {
+            setCleanupError(err instanceof Error ? err.message : 'Cleanup failed');
+        } finally {
+            setCleaning(false);
+        }
+    };
+
+    const openResultDialog = (match: MatchData) => {
+        setResultTarget(match);
+        setResultHome(match.homeScore !== undefined ? String(match.homeScore) : '');
+        setResultAway(match.awayScore !== undefined ? String(match.awayScore) : '');
+        setResultOutcome('AUTO');
+        setResultError(null);
+    };
+
+    const submitManualResult = async () => {
+        if (!resultTarget) return;
+        setSavingResult(true);
+        setResultError(null);
+        try {
+            const body: Record<string, unknown> = {
+                matchId: resultTarget.id,
+                ...(resultHome.trim() ? { scoreHome: Number(resultHome) } : {}),
+                ...(resultAway.trim() ? { scoreAway: Number(resultAway) } : {}),
+                ...(resultOutcome !== 'AUTO' ? { outcome: resultOutcome } : {}),
+            };
+            const res = await fetch('/api/admin/matches/set-result', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            });
+            const data = (await res.json()) as { error?: string };
+            if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+            setResultTarget(null);
+            await fetchMatches();
+        } catch (err) {
+            setResultError(err instanceof Error ? err.message : 'Failed to set result');
+        } finally {
+            setSavingResult(false);
         }
     };
 
@@ -394,6 +546,17 @@ export default function MatchesPage() {
                                     <Pencil size={11} />
                                     Edit
                                 </button>
+                                <button
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        openResultDialog(match);
+                                    }}
+                                    title="Set result"
+                                    className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider text-zinc-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
+                                >
+                                    <CheckCircle2 size={11} />
+                                    Result
+                                </button>
                                 {match.id.startsWith('manual-') && (
                                     <button
                                         onClick={(e) => {
@@ -495,9 +658,6 @@ export default function MatchesPage() {
                                         <TrendingUp size={16} className="text-blue-600" />
                                         AI Match Verdict
                                     </h4>
-                                    <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 text-blue-600 text-[10px] font-bold dark:bg-blue-500/10">
-                                        {aiData.confidence}% CONFIDENCE
-                                    </div>
                                 </div>
 
                                 <div className="rounded-xl border border-blue-100 bg-blue-50/30 p-4 dark:border-blue-500/20 dark:bg-blue-500/5">
@@ -631,6 +791,100 @@ export default function MatchesPage() {
                     {errorMsg}
                 </div>
             )}
+
+            {/* Old-match retention / cleanup */}
+            <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 p-4 md:p-5 shadow-sm space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div>
+                        <h2 className="text-sm font-bold uppercase tracking-wider text-zinc-900 dark:text-zinc-50">Clean up old matches</h2>
+                        <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                            Preview first, then type DELETE to confirm. Rows with no match date and no kickoff are skipped.
+                        </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <input
+                            type="date"
+                            value={cleanupBefore}
+                            max={utcDate(0)}
+                            onChange={(e) => {
+                                setCleanupBefore(e.target.value);
+                                setCleanupPreview(null);
+                            }}
+                            className="px-3 py-2 rounded-lg border border-zinc-200 bg-zinc-50 text-sm dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-100"
+                        />
+                        <button
+                            onClick={() => void previewCleanup()}
+                            disabled={cleaning || !cleanupBefore}
+                            className="px-3 py-2 rounded-lg bg-zinc-200 hover:bg-zinc-300 text-zinc-800 text-xs font-bold dark:bg-zinc-700 dark:text-zinc-100 disabled:opacity-50"
+                        >
+                            {cleaning ? 'Working…' : 'Preview'}
+                        </button>
+                        <button
+                            onClick={() => void runCleanup()}
+                            disabled={cleaning || !cleanupPreview || cleanupPreview.total === 0}
+                            className="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold disabled:opacity-50"
+                        >
+                            Delete
+                        </button>
+                    </div>
+                </div>
+
+                <div className="grid gap-2 sm:grid-cols-3">
+                    {([
+                        ['unpublished', 'Unpublished fixtures', false],
+                        ['published_finished', 'Published — finished', true],
+                        ['published_open', 'Published — open', true],
+                    ] as const).map(([scope, label, warning]) => (
+                        <label key={scope} className="flex items-start gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+                            <input
+                                type="checkbox"
+                                checked={cleanupScopes[scope]}
+                                onChange={(e) => {
+                                    setCleanupScopes(prev => ({ ...prev, [scope]: e.target.checked }));
+                                    setCleanupPreview(null);
+                                }}
+                                className="mt-0.5"
+                            />
+                            <span>
+                                {label}
+                                {warning && (
+                                    <span className="block text-[11px] font-semibold text-red-600 dark:text-red-400">
+                                        Removes these tips from Analysis history and strike rates
+                                    </span>
+                                )}
+                            </span>
+                        </label>
+                    ))}
+                </div>
+
+                {cleanupError && <p className="text-xs text-red-600 dark:text-red-400">{cleanupError}</p>}
+                {cleanupPreview && (
+                    <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/60 p-3 space-y-2 text-xs">
+                        <p className="font-bold text-zinc-800 dark:text-zinc-100">
+                            Preview — {cleanupPreview.total} match(es) older than {cleanupPreview.before}
+                        </p>
+                        {(Object.keys(cleanupScopes) as CleanupScope[])
+                            .filter(scope => cleanupScopes[scope])
+                            .map(scope => (
+                                <div key={scope} className="space-y-1">
+                                    <p className="text-zinc-600 dark:text-zinc-300">
+                                        {scope}: {cleanupPreview.scopes[scope].count}
+                                    </p>
+                                    {cleanupPreview.scopes[scope].samples.map((sample, i) => (
+                                        <p key={i} className="text-zinc-400">
+                                            · {sample.homeTeam} vs {sample.awayTeam} ({sample.date ?? 'no date'}, {sample.tier ?? 'no tier'})
+                                        </p>
+                                    ))}
+                                </div>
+                            ))}
+                    </div>
+                )}
+                {cleanupResult && (
+                    <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                        Deleted {cleanupResult.deleted} match(es) in {cleanupResult.deleted > 0 ? 'batches' : 'no batches'}.
+                    </p>
+                )}
+            </section>
 
             {/* Stats */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -874,6 +1128,68 @@ export default function MatchesPage() {
                 onClose={() => setEditingMatch(null)}
                 onSuccess={fetchMatches}
             />
+
+            {/* Set Result Modal */}
+            {resultTarget && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setResultTarget(null)}>
+                    <div className="w-full max-w-md rounded-2xl bg-white dark:bg-zinc-900 p-6 shadow-xl space-y-4" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-start justify-between">
+                            <div>
+                                <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-50">Set result</h2>
+                                <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                                    {resultTarget.homeTeam} vs {resultTarget.awayTeam}
+                                </p>
+                            </div>
+                            <button onClick={() => setResultTarget(null)} aria-label="Close">✕</button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                            <label className="text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+                                Home score
+                                <input
+                                    type="number"
+                                    min={0}
+                                    max={99}
+                                    value={resultHome}
+                                    onChange={(e) => setResultHome(e.target.value)}
+                                    className="mt-1 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-100"
+                                />
+                            </label>
+                            <label className="text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+                                Away score
+                                <input
+                                    type="number"
+                                    min={0}
+                                    max={99}
+                                    value={resultAway}
+                                    onChange={(e) => setResultAway(e.target.value)}
+                                    className="mt-1 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-100"
+                                />
+                            </label>
+                        </div>
+                        <label className="block text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+                            Outcome
+                            <select
+                                value={resultOutcome}
+                                onChange={(e) => setResultOutcome(e.target.value as typeof resultOutcome)}
+                                className="mt-1 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-100"
+                            >
+                                <option value="AUTO">Auto-grade from score</option>
+                                <option value="WIN">WIN (override)</option>
+                                <option value="LOSS">LOSS (override)</option>
+                                <option value="VOID">VOID</option>
+                            </select>
+                        </label>
+                        {resultError && <p className="text-xs text-red-600 dark:text-red-400">{resultError}</p>}
+                        <button
+                            onClick={() => void submitManualResult()}
+                            disabled={savingResult}
+                            className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
+                        >
+                            {savingResult ? 'Saving…' : 'Save result'}
+                        </button>
+                    </div>
+                </div>
+            )}
 
             {/* Detail Modal */}
             <MatchDetailModal

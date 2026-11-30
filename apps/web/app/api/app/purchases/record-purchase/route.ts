@@ -5,6 +5,7 @@ import { recordPurchase } from '@/lib/db/purchases';
 import { isValidDeviceId } from '@/lib/device-id';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
 function readString(value: unknown): string | undefined {
     return typeof value === 'string' ? value : undefined;

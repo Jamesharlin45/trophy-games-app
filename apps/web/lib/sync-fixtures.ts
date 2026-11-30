@@ -2,7 +2,7 @@
  * Server-side fixture sync: pull today's + the next 2 days' fixtures from
  * API-Football (the same fetch as the admin "Load from fixtures" flow —
  * lib/api-football.ts `fetchFixturesDetailed`) and upsert them into the
- * Supabase `matches` table by `external_id` (`fixture-<api id>`).
+ * Supabase `matches` table by `external_id` (`af-<api id>`).
  *
  * New rows: tier 'unassigned', status Scheduled, is_history false, score ''.
  * They are plain DB rows, so they never fire alerts or push notifications.
@@ -51,7 +51,7 @@ function utcDate(daysFromNow: number): string {
 }
 
 function externalIdFor(fixture: ApiFootballFixture): string {
-    return `fixture-${fixture.id}`;
+    return `af-${fixture.id}`;
 }
 
 /** API status → app status. 'NS' (not started) maps to 'Scheduled' to match
@@ -199,13 +199,21 @@ export async function syncFixtures(
             const externalId = externalIdFor(fixture);
             const dbRow = externalId === '' ? undefined : existingById.get(externalId);
             if (!dbRow) continue;
+            const home = fixture.finalHomeScore ?? fixture.homeScore;
+            const away = fixture.finalAwayScore ?? fixture.awayScore;
+            const score = home != null && away != null ? `${home}-${away}` : '';
+            const updates: Record<string, unknown> = {
+                kickoff: fixture.date,
+                status: statusForSync(fixture.status),
+            };
+            const matchDate = fixture.date.trim().length >= 10 ? fixture.date.trim().slice(0, 10) : null;
+            if (matchDate) updates.match_date = matchDate;
+            // Do not wipe an existing score with an empty string; only write a
+            // real score when the API provides one.
+            if (score !== '') updates.score = score;
             const { error } = await db
                 .from('matches')
-                .update({
-                    kickoff: fixture.date,
-                    status: statusForSync(fixture.status),
-                    score: '',
-                })
+                .update(updates)
                 .eq('id', dbRow.id);
             if (error) {
                 errors.push(`Failed to update fixture ${externalId}: ${error.message}`);

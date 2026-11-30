@@ -28,7 +28,7 @@ interface MatchRecommendation {
   league: string;
   timestamp: string;
   recommendedType: 'free' | 'paid' | 'vip';
-  confidence: number;
+  confidence?: number;
   reasoning: string[];
   suggestedBet: string;
   keyStats: string[];
@@ -89,7 +89,7 @@ interface ProposedPick {
   awayTeam: string;
   league: string;
   tier: 'vip' | 'paid' | 'free';
-  confidence: number;
+  confidence?: number;
   suggestedBet: string;
 }
 
@@ -102,6 +102,55 @@ interface RunAnalysisResponse {
   skipped?: number;
   deepseekCalls?: number;
   complete?: { ranked: TierSplit; analysed: number };
+  error?: string;
+}
+
+interface PublishReportEntry {
+  matchId: string;
+  tier: 'free' | 'vip' | 'paid';
+  status: 'published' | 'skipped' | 'failed';
+  reason?: string;
+}
+
+interface TierCounts {
+  unassigned: number;
+  free: number;
+  vip: number;
+  paid: number;
+}
+
+interface AppVisibility {
+  free: number;
+  vip: number;
+  paid: number;
+  total: number;
+}
+
+interface PublishingCheck {
+  date: string;
+  tiers: TierCounts;
+  withPrediction: TierCounts;
+  routeCounts: AppVisibility;
+  nonMember: AppVisibility;
+  member: AppVisibility;
+  membership?: { deviceId: string; vip: string; paid: string };
+  lastApprove?: {
+    status: string;
+    approvedAt?: string;
+    approvedBy?: string;
+    report: PublishReportEntry[];
+    errors: PublishReportEntry[];
+    resultError?: string;
+  };
+}
+
+interface ApproveResponse {
+  success?: boolean;
+  applied?: number;
+  report?: PublishReportEntry[];
+  skipped?: PublishReportEntry[];
+  errors?: PublishReportEntry[];
+  resultError?: string;
   error?: string;
 }
 
@@ -219,10 +268,6 @@ function RecommendationCard({ rec, isSelected, onToggle }: RecommendationCardPro
           </p>
         </div>
         <div className="flex flex-col items-end gap-1">
-          <div className="flex items-center gap-1.5">
-            <span className="text-lg font-bold text-zinc-900 dark:text-zinc-50">{rec.confidence}%</span>
-            <span className="text-[10px] text-zinc-400">conf</span>
-          </div>
           <span className={cn(
             "px-2 py-0.5 rounded text-[10px] font-medium border",
             riskConfig[riskLevel].color
@@ -329,6 +374,25 @@ export default function AnalysisPage() {
   const [publishing, setPublishing] = useState(false);
   const [settling, setSettling] = useState(false);
   const [settleReport, setSettleReport] = useState<SettleReport | null>(null);
+  const [checkDate, setCheckDate] = useState(new Date().toISOString().split('T')[0]);
+  const [publishCheck, setPublishCheck] = useState<PublishingCheck | null>(null);
+  const [checkLoading, setCheckLoading] = useState(false);
+  const [republishing, setRepublishing] = useState(false);
+
+  const fetchPublishingCheck = useCallback(async (date: string) => {
+    setCheckLoading(true);
+    try {
+      const res = await fetch(`/api/analysis/publish-check?date=${encodeURIComponent(date)}`);
+      const data = await res.json() as PublishingCheck & { error?: string };
+      if (!res.ok) throw new Error(data.error || 'Publishing check failed');
+      setPublishCheck(data);
+    } catch (e) {
+      setPublishCheck(null);
+      console.error('Failed to fetch publishing check:', e);
+    } finally {
+      setCheckLoading(false);
+    }
+  }, []);
 
   const fetchHistory = useCallback(async () => {
     try {
@@ -367,6 +431,13 @@ export default function AnalysisPage() {
     }
     void initialize();
   }, [fetchResultForDate]);
+
+  useEffect(() => {
+    async function initialize() {
+      await fetchPublishingCheck(checkDate);
+    }
+    void initialize();
+  }, [checkDate, fetchPublishingCheck]);
 
   const runAnalysis = async () => {
     setLoading(true);
@@ -504,15 +575,21 @@ export default function AnalysisPage() {
         }),
       });
 
-      const data = await res.json() as { applied?: number; skipped?: { matchId: string; reason: string }[]; error?: string };
-      if (!res.ok) throw new Error(data.error || 'Approval failed');
+      const data = await res.json() as ApproveResponse;
+      const failedCount = data.errors?.length ?? 0;
+      if (!res.ok || data.success === false) {
+        const detail = data.resultError ?? data.error ?? (failedCount > 0 ? `${failedCount} match update(s) failed` : 'Approval failed');
+        throw new Error(detail);
+      }
 
-      const skippedCount = Array.isArray(data.skipped) ? data.skipped.length : 0;
-      setSuccess(`Approved! ${data.applied ?? 0} matches tagged.${skippedCount > 0 ? ` Skipped ${skippedCount} (already kicked off or have results).` : ''}`);
+      const skippedCount = data.skipped?.length ?? 0;
+      setSuccess(`Approved! ${data.applied ?? 0} matches published.${skippedCount > 0 ? ` Skipped ${skippedCount} (already kicked off or have results).` : ''}`);
       setSelectedMatches(new Set());
       await fetchResultForDate();
+      await fetchPublishingCheck(result.date);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to approve');
+      await fetchPublishingCheck(result.date);
     } finally {
       setApproving(false);
     }
@@ -533,17 +610,46 @@ export default function AnalysisPage() {
         }),
       });
 
-      const data = await res.json() as { applied?: number; skipped?: { matchId: string; reason: string }[]; error?: string };
-      if (!res.ok) throw new Error(data.error || 'Approval failed');
+      const data = await res.json() as ApproveResponse;
+      const failedCount = data.errors?.length ?? 0;
+      if (!res.ok || data.success === false) {
+        const detail = data.resultError ?? data.error ?? (failedCount > 0 ? `${failedCount} match update(s) failed` : 'Approval failed');
+        throw new Error(detail);
+      }
 
-      const skippedCount = Array.isArray(data.skipped) ? data.skipped.length : 0;
-      setSuccess(`Approved! ${data.applied ?? 0} selected matches tagged.${skippedCount > 0 ? ` Skipped ${skippedCount} (already kicked off or have results).` : ''}`);
+      const skippedCount = data.skipped?.length ?? 0;
+      setSuccess(`Approved! ${data.applied ?? 0} selected matches published.${skippedCount > 0 ? ` Skipped ${skippedCount} (already kicked off or have results).` : ''}`);
       setSelectedMatches(new Set());
       await fetchResultForDate();
+      await fetchPublishingCheck(result.date);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to approve');
+      await fetchPublishingCheck(result.date);
     } finally {
       setApproving(false);
+    }
+  };
+
+  const republishApproved = async () => {
+    setRepublishing(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/analysis/republish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date: checkDate }),
+      });
+      const data = await res.json() as ApproveResponse & { applied?: number };
+      if (!res.ok || data.success === false) {
+        const failed = data.errors?.length ?? 0;
+        throw new Error(data.resultError ?? data.error ?? (failed > 0 ? `${failed} match update(s) failed` : 'Re-publish failed'));
+      }
+      setSuccess(`Re-publish complete: ${data.applied ?? 0} match(es) restored, everything else already up to date.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to re-publish');
+    } finally {
+      await fetchPublishingCheck(checkDate);
+      setRepublishing(false);
     }
   };
 
@@ -713,6 +819,116 @@ export default function AnalysisPage() {
         )}
       </div>
 
+      {/* Publishing check */}
+      <div className="bg-white dark:bg-zinc-900/50 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-50 flex items-center gap-2">
+              <Shield size={18} /> Publishing check
+            </h2>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+              What the app API would serve for a date, using the same queries as the mobile screens.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Date</label>
+            <input
+              type="date"
+              value={checkDate}
+              onChange={(e) => setCheckDate(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50 focus:ring-2 focus:ring-indigo-500 outline-none dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-100 text-sm"
+            />
+            <button
+              onClick={() => fetchPublishingCheck(checkDate)}
+              disabled={checkLoading}
+              className="px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-sm font-semibold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50"
+            >
+              {checkLoading ? 'Checking...' : 'Refresh'}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {(['unassigned', 'free', 'vip', 'paid'] as const).map((tier) => (
+            <div key={tier} className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 capitalize">{tier}</p>
+              <p className="text-lg font-bold text-zinc-900 dark:text-zinc-50">{publishCheck?.tiers[tier] ?? 0}</p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                {publishCheck?.withPrediction[tier] ?? 0} with ai_prediction
+              </p>
+            </div>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+          <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/50 p-3">
+            <p className="font-semibold text-zinc-800 dark:text-zinc-100">
+              App route (by-type-and-date): {publishCheck?.routeCounts.total ?? 0}
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              free {publishCheck?.routeCounts.free ?? 0} · vip {publishCheck?.routeCounts.vip ?? 0} · paid {publishCheck?.routeCounts.paid ?? 0}
+            </p>
+          </div>
+          <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/50 p-3">
+            <p className="font-semibold text-zinc-800 dark:text-zinc-100">
+              Non-member sees: {publishCheck?.nonMember.total ?? 0}
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">free {publishCheck?.nonMember.free ?? 0} · vip 0 · paid 0</p>
+          </div>
+          <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/50 p-3">
+            <p className="font-semibold text-zinc-800 dark:text-zinc-100">
+              Member sees: {publishCheck?.member.total ?? 0}
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              free {publishCheck?.member.free ?? 0} · vip {publishCheck?.member.vip ?? 0} · paid {publishCheck?.member.paid ?? 0}
+            </p>
+          </div>
+        </div>
+        <p className="text-xs text-zinc-500 dark:text-zinc-400">
+          The match routes are public by tier and take no device id. VIP/Premium visibility is gated in the app by
+          membership status{publishCheck?.membership
+            ? ` (vip: ${publishCheck.membership.vip}, paid: ${publishCheck.membership.paid})`
+            : ''}.
+        </p>
+
+        {publishCheck?.lastApprove && (
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-2">
+            <p className="text-sm font-semibold text-zinc-800 dark:text-zinc-100">
+              Last approve: <span className="capitalize">{publishCheck.lastApprove.status}</span> ·{' '}
+              {publishCheck.lastApprove.report.filter((entry) => entry.status === 'published').length} published ·{' '}
+              {publishCheck.lastApprove.errors.length} error(s)
+              {publishCheck.lastApprove.approvedAt
+                ? ` · ${new Date(publishCheck.lastApprove.approvedAt).toLocaleString()}`
+                : ''}
+            </p>
+            {publishCheck.lastApprove.resultError && (
+              <p className="text-xs text-red-600 dark:text-red-400">{publishCheck.lastApprove.resultError}</p>
+            )}
+            {publishCheck.lastApprove.errors.length > 0 && (
+              <ul className="text-xs text-red-600 dark:text-red-400 space-y-1">
+                {publishCheck.lastApprove.errors.map((entry, index) => (
+                  <li key={`${entry.matchId}-${index}`}>
+                    {entry.matchId} ({entry.tier}): {entry.reason ?? 'failed'}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {publishCheck.lastApprove.report.length === 0 && (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">No per-match report stored for this date yet.</p>
+            )}
+          </div>
+        )}
+
+        <button
+          onClick={republishApproved}
+          disabled={republishing}
+          className="flex items-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl transition-all disabled:opacity-50"
+        >
+          {republishing ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
+          Re-publish approved results
+        </button>
+      </div>
+
       {/* Run Progress */}
       {runProgress && runProgress.total > 0 && (loading || runReport) && (
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 flex items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
@@ -786,7 +1002,6 @@ export default function AnalysisPage() {
                         </div>
                         <h5 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">{rec.homeTeam} vs {rec.awayTeam}</h5>
                         <p className="text-xs text-zinc-400 mt-0.5">{rec.league} · {new Date(rec.timestamp).toLocaleString()}</p>
-                        <p className="text-xs font-bold text-zinc-700 dark:text-zinc-300 mt-2">{rec.confidence}% confidence</p>
                         {rec.reasoning.length > 0 && (
                           <ul className="mt-2 space-y-1">
                             {rec.reasoning.map((r, i) => (

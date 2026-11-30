@@ -9,9 +9,19 @@ export const maxDuration = 30;
 // admin Matches page's auto-sync use). The page reads matches from the
 // database first, so new rows are visible as soon as the sync lands.
 export async function GET() {
-    const summary = await syncFixtures();
-    const lastSyncedAt = await readLastSyncedAt();
-    return NextResponse.json({ ...summary, lastSyncedAt });
+    try {
+        const summary = await syncFixtures();
+        const lastSyncedAt = await readLastSyncedAt();
+        const hasErrors = summary.errors.length > 0;
+        return NextResponse.json(
+            { ...summary, lastSyncedAt, ok: !hasErrors },
+            { status: hasErrors ? 500 : 200 },
+        );
+    } catch (error) {
+        console.error('[Admin Sync Fixtures API] GET failed:', error);
+        const message = error instanceof Error ? error.message : 'Failed to sync fixtures';
+        return NextResponse.json({ error: message, errors: [message], ok: false }, { status: 500 });
+    }
 }
 
 // POST /api/admin/sync-fixtures — sync one date's fixtures into the matches
@@ -28,10 +38,18 @@ export async function POST(req: Request) {
             return NextResponse.json({ error: 'date is required' }, { status: 400 });
         }
         const result: FixturesSyncSummary = await syncFixtures(db, date);
-        return NextResponse.json(result);
+        const hasErrors = result.errors.length > 0;
+        return NextResponse.json(
+            {
+                ...result,
+                ok: !hasErrors,
+                ...(hasErrors ? { error: result.errors.join('; ') } : {}),
+            },
+            { status: hasErrors ? 500 : 200 },
+        );
     } catch (error) {
         console.error('[Admin Sync Fixtures API] Failed to sync fixtures:', error);
         const message = error instanceof Error ? error.message : 'Failed to sync fixtures';
-        return NextResponse.json({ error: message }, { status: 500 });
+        return NextResponse.json({ error: message, errors: [message], ok: false }, { status: 500 });
     }
 }

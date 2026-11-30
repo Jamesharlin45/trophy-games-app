@@ -1,5 +1,10 @@
 const DEEPSEEK_API_URL = "https://api.deepseek.com/v1/chat/completions";
-const DEEPSEEK_MODEL = "deepseek-v4-flash";
+const DEFAULT_DEEPSEEK_MODEL = "deepseek-chat";
+
+function getDeepSeekModel(): string {
+  const configured = process.env.DEEPSEEK_MODEL?.trim();
+  return configured && configured.length > 0 ? configured : DEFAULT_DEEPSEEK_MODEL;
+}
 
 interface DeepSeekMessage {
   role: "system" | "user" | "assistant";
@@ -169,7 +174,7 @@ ${matchData}`;
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: DEEPSEEK_MODEL,
+      model: getDeepSeekModel(),
       messages: [
         { role: "system", content: SYSTEM_PROMPT_ANALYST },
         { role: "user", content: userPrompt },
@@ -201,7 +206,7 @@ ${matchData}`;
     paidRecommendations: parsed.paidRecommendations || [],
     vipRecommendations: parsed.vipRecommendations || [],
     generatedAt: new Date().toISOString(),
-    model: DEEPSEEK_MODEL,
+    model: getDeepSeekModel(),
   };
 }
 
@@ -271,7 +276,7 @@ ${recommendationsData}`;
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: DEEPSEEK_MODEL,
+      model: getDeepSeekModel(),
       messages: [
         { role: "system", content: SYSTEM_PROMPT_VERIFIER },
         { role: "user", content: userPrompt },

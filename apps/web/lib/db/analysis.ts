@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { fetchFixturePrediction, type ApiFixturePrediction } from '../api-football-predictions';
+import { hasResult } from '../match-utils';
 import { syncFixtures } from '../sync-fixtures';
 import { createAlert } from './alerts';
 import { getById } from './matches';
@@ -8,7 +9,12 @@ import type { AiPrediction, DbMatch, MatchRow, MatchTier } from './types';
 // --- DeepSeek config (ports packages/backend/convex/analysis.ts) ---
 
 const DEEPSEEK_API_URL = 'https://api.deepseek.com/v1/chat/completions';
-const DEEPSEEK_MODEL = 'deepseek-v4-flash';
+const DEFAULT_DEEPSEEK_MODEL = 'deepseek-chat';
+
+function getDeepSeekModel(): string {
+    const configured = process.env.DEEPSEEK_MODEL?.trim();
+    return configured && configured.length > 0 ? configured : DEFAULT_DEEPSEEK_MODEL;
+}
 
 // --- Automated daily picks (stored af-* matches → DeepSeek) ---
 
@@ -168,6 +174,17 @@ export interface RemovedMatch {
     reason?: string;
 }
 
+/** Published tiers written by the Approve step (and by re-publish). */
+export type PublishTier = 'free' | 'paid' | 'vip';
+
+/** One line of the per-match publishing report shown in the admin UI. */
+export interface PublishReportEntry {
+    matchId: string;
+    tier: PublishTier;
+    status: 'published' | 'skipped' | 'failed';
+    reason?: string;
+}
+
 export interface AnalysisResult {
     _id: string;
     date: string;
@@ -186,6 +203,8 @@ export interface AnalysisResult {
     verifiedAt?: string;
     approvedAt?: string;
     approvedBy?: string;
+    /** Last Approve / re-publish attempt, persisted for the publishing check. */
+    approveReport?: PublishReportEntry[];
     createdAt: string;
     updatedAt?: string;
 }
@@ -207,6 +226,7 @@ export interface AnalysisResultRow {
     verified_at: string | null;
     approved_at: string | null;
     approved_by: string | null;
+    approve_report: PublishReportEntry[] | null;
     created_at: string;
     updated_at: string | null;
 }
@@ -229,6 +249,7 @@ export function mapAnalysisResult(row: AnalysisResultRow): AnalysisResult {
         verifiedAt: row.verified_at ?? undefined,
         approvedAt: row.approved_at ?? undefined,
         approvedBy: row.approved_by ?? undefined,
+        approveReport: row.approve_report ?? undefined,
         createdAt: row.created_at,
         updatedAt: row.updated_at ?? undefined,
     };
@@ -268,10 +289,118 @@ function matchKickedOff(row: DbMatch, nowMs: number): boolean {
     return isStatusStarted(row.status);
 }
 
+/** Read one analysis_results row by primary key. */
+async function getAnalysisResultById(
+    db: SupabaseClient,
+    id: string,
+): Promise<AnalysisResult | null> {
+    const { data } = await db
+        .from('analysis_results')
+        .select('*')
+        .eq('id', id)
+        .limit(1);
+    const row = data && data.length > 0 ? (data[0] as AnalysisResultRow) : null;
+    return row ? mapAnalysisResult(row) : null;
+}
+
+/** Compare only the fields the Approve step writes. `generatedAt` is handled
+ * separately so re-publishing an unchanged pick does not move the timestamp. */
+function predictionFieldsEqual(previous: Partial<AiPrediction>, next: AiPrediction): boolean {
+    const keys: (keyof AiPrediction)[] = [
+        'prediction', 'confidence', 'reasoning', 'suggestedBet', 'risk', 'sources', 'pick',
+    ];
+    return keys.every((key) => JSON.stringify(previous[key]) === JSON.stringify(next[key]));
+}
+
+interface PublishOptions {
+    /** Timestamp to stamp new predictions with; supplied by the caller so a
+     * re-publish uses the analysis result's stable approval time. */
+    now: string;
+    /** Re-publish may re-apply a row that is already in a published tier. */
+    allowAlreadyTagged?: boolean;
+}
+
+/** Publish one recommendation. Every outcome is returned as a report entry;
+ * a database write must affect exactly one row or it is reported as failed. */
+export async function publishRecommendation(
+    db: SupabaseClient,
+    rec: Recommendation,
+    type: PublishTier,
+    options: PublishOptions,
+): Promise<PublishReportEntry> {
+    const base = { matchId: rec.matchId, tier: type };
+    const existing = await getById(db, rec.matchId);
+    if (!existing) {
+        return { ...base, status: 'failed', reason: 'match not found' };
+    }
+    if (
+        !options.allowAlreadyTagged &&
+        (existing.matchType === 'free' || existing.matchType === 'vip' || existing.matchType === 'paid')
+    ) {
+        return { ...base, status: 'skipped', reason: `already published as ${existing.matchType}` };
+    }
+    // A mapped match always carries a result ('pending' when the DB column is
+    // null), so check the canonical vocabulary instead of truthiness.
+    if (matchKickedOff(existing, Date.now())) {
+        return { ...base, status: 'skipped', reason: 'match has already kicked off' };
+    }
+    if (hasResult(existing.result)) {
+        return { ...base, status: 'skipped', reason: 'match already has a result' };
+    }
+
+    const previous: Partial<AiPrediction> = existing.aiPrediction ?? {};
+    // Merge into the existing aiPrediction so partial updates never erase
+    // fields that were not supplied by this recommendation.
+    const merged: AiPrediction = {
+        ...previous,
+        prediction: `${rec.homeTeam ?? ''} vs ${rec.awayTeam ?? ''} — ${rec.suggestedBet ?? ''}`,
+        confidence: rec.confidence,
+        reasoning: rec.reasoning || [],
+        suggestedBet: rec.suggestedBet ?? '',
+        ...(rec.risk ? { risk: rec.risk } : {}),
+        ...(rec.sources && rec.sources.length > 0 ? { sources: rec.sources.slice(0, 3) } : {}),
+        ...(rec.pick ? { pick: rec.pick } : {}),
+        generatedAt: previous.generatedAt ?? options.now,
+    };
+    const unchanged = predictionFieldsEqual(previous, merged);
+    if (unchanged && existing.matchType === type) {
+        return { ...base, status: 'skipped', reason: 'already up to date' };
+    }
+    const aiPrediction: AiPrediction = {
+        ...merged,
+        generatedAt: unchanged && previous.generatedAt ? previous.generatedAt : options.now,
+    };
+
+    const { error, count } = await db
+        .from('matches')
+        .update({ tier: type, ai_prediction: aiPrediction }, { count: 'exact' })
+        .eq('id', existing._id);
+    if (error || count !== 1) {
+        return {
+            ...base,
+            status: 'failed',
+            reason: error?.message ?? `expected to update 1 row, updated ${count ?? 0}`,
+        };
+    }
+    return { ...base, status: 'published' };
+}
+
+export interface ApproveAnalysisResult {
+    success: boolean;
+    applied: number;
+    /** All match outcomes, in execution order. */
+    report: PublishReportEntry[];
+    published: PublishReportEntry[];
+    skipped: PublishReportEntry[];
+    errors: PublishReportEntry[];
+    /** Non-match-level failure (e.g. the analysis row could not be updated). */
+    resultError?: string;
+}
+
 /** Port of Convex api.analysis.approveAnalysis — tag matches with the
  * recommended type + AI prediction from each category's recommendations.
- * Matches that have already kicked off or already have a result are
- * skipped and reported in `skipped`. */
+ * The per-match report is persisted on the analysis row and returned to the
+ * caller; a failed write is never reported as success. */
 export async function approveAnalysis(
     db: SupabaseClient,
     input: {
@@ -282,82 +411,131 @@ export async function approveAnalysis(
         approvePaid?: boolean;
         approveVip?: boolean;
     },
-): Promise<{ success: true; applied: number; skipped: { matchId: string; reason: string }[] }> {
-    const { data } = await db
-        .from('analysis_results')
-        .select('*')
-        .eq('id', input.resultId)
-        .limit(1);
-    const result = data && data.length > 0 ? mapAnalysisResult(data[0] as AnalysisResultRow) : null;
+): Promise<ApproveAnalysisResult> {
+    const result = await getAnalysisResultById(db, input.resultId);
     if (!result) throw new Error('Analysis result not found');
 
     const now = new Date().toISOString();
-    const nowMs = Date.now();
     const selectedSet = input.selectedMatchIds ? new Set(input.selectedMatchIds) : null;
-    let applied = 0;
-    const skipped: { matchId: string; reason: string }[] = [];
+    const report: PublishReportEntry[] = [];
+    const seen = new Set<string>();
 
-    const applyType = async (recommendations: Recommendation[], type: 'free' | 'paid' | 'vip'): Promise<void> => {
+    const applyType = async (recommendations: Recommendation[], type: PublishTier): Promise<void> => {
         for (const rec of recommendations) {
             if (selectedSet && !selectedSet.has(rec.matchId)) continue;
-            const existing = await getById(db, rec.matchId);
-            if (!existing) {
-                console.warn(`[ApproveAnalysis] Match ${rec.matchId} not found`);
-                continue;
-            }
-            // The Approve step is the only writer of ai_prediction and tier on
-            // matches: never touch a match that is not untagged.
-            if (existing.matchType === 'free' || existing.matchType === 'vip' || existing.matchType === 'paid') continue;
-            // Safety: skip matches that have already kicked off or already
-            // have a result, and report why they were skipped.
-            if (matchKickedOff(existing, nowMs)) {
-                skipped.push({ matchId: rec.matchId, reason: 'match has already kicked off' });
-                continue;
-            }
-            if (existing.result) {
-                skipped.push({ matchId: rec.matchId, reason: 'match already has a result' });
-                continue;
-            }
-            // Merge into the existing aiPrediction so partial updates never
-            // erase existing fields (risk, sources, pick, ...).
-            const previous = existing.aiPrediction ?? {};
-            const aiPrediction: AiPrediction = {
-                ...previous,
-                prediction: `${rec.homeTeam} vs ${rec.awayTeam} — ${rec.suggestedBet}`,
-                confidence: rec.confidence,
-                reasoning: rec.reasoning || [],
-                suggestedBet: rec.suggestedBet,
-                generatedAt: now,
-                ...(rec.risk ? { risk: rec.risk } : {}),
-                ...(rec.sources && rec.sources.length > 0 ? { sources: rec.sources.slice(0, 3) } : {}),
-                ...(rec.pick ? { pick: rec.pick } : {}),
-            };
-            await db
-                .from('matches')
-                .update({ tier: type, ai_prediction: aiPrediction })
-                .eq('id', existing._id);
-            applied++;
+            if (seen.has(rec.matchId)) continue;
+            seen.add(rec.matchId);
+            report.push(await publishRecommendation(db, rec, type, { now }));
         }
     };
 
     if (selectedSet) {
-        // Individual selection mode: check all categories for selected matches.
         await applyType(result.freeRecommendations, 'free');
         await applyType(result.paidRecommendations, 'paid');
         await applyType(result.vipRecommendations, 'vip');
     } else {
-        // Legacy category mode.
         if (input.approveFree !== false) await applyType(result.freeRecommendations, 'free');
         if (input.approvePaid !== false) await applyType(result.paidRecommendations, 'paid');
         if (input.approveVip !== false) await applyType(result.vipRecommendations, 'vip');
     }
 
-    await db
-        .from('analysis_results')
-        .update({ status: 'approved', approved_at: now, approved_by: input.approvedBy, updated_at: now })
-        .eq('id', result._id);
+    const errors = report.filter((entry) => entry.status === 'failed');
+    const published = report.filter((entry) => entry.status === 'published');
+    const skipped = report.filter((entry) => entry.status === 'skipped');
+    let success = errors.length === 0;
+    let resultError: string | undefined;
 
-    return { success: true, applied, skipped };
+    if (success) {
+        const { error, count } = await db
+            .from('analysis_results')
+            .update({
+                status: 'approved',
+                approved_at: now,
+                approved_by: input.approvedBy,
+                approve_report: report,
+                updated_at: now,
+            }, { count: 'exact' })
+            .eq('id', result._id);
+        if (error || count !== 1) {
+            success = false;
+            resultError = error?.message ?? `expected to update 1 analysis result, updated ${count ?? 0}`;
+        }
+    } else {
+        const { error } = await db
+            .from('analysis_results')
+            .update({ approve_report: report, updated_at: now })
+            .eq('id', result._id);
+        if (error) resultError = error.message;
+    }
+
+    return {
+        success,
+        applied: published.length,
+        report,
+        published,
+        skipped,
+        errors,
+        ...(resultError ? { resultError } : {}),
+    };
+}
+
+export interface RepublishAnalysisResult {
+    success: boolean;
+    date: string;
+    resultId?: string;
+    applied: number;
+    report: PublishReportEntry[];
+    errors: PublishReportEntry[];
+    resultError?: string;
+}
+
+/** Re-apply the stored (approved) recommendation split to matches for a date.
+ * Unchanged picks are left untouched, including their original generatedAt,
+ * so running this twice produces the same database state. */
+export async function republishApprovedResults(
+    db: SupabaseClient,
+    input: { date: string; resultId?: string },
+): Promise<RepublishAnalysisResult> {
+    const result = input.resultId
+        ? await getAnalysisResultById(db, input.resultId)
+        : await getByDate(db, input.date);
+    if (!result) throw new Error(`No analysis result found for ${input.date}`);
+    if (result.status !== 'approved') {
+        throw new Error('Only an approved analysis result can be re-published');
+    }
+
+    // A stable timestamp keeps re-publish idempotent when a prediction has to
+    // be written again (for example after a row was reverted to unassigned).
+    const now = result.approvedAt ?? result.generatedAt;
+    const report: PublishReportEntry[] = [];
+    const seen = new Set<string>();
+    const applyType = async (recommendations: Recommendation[], type: PublishTier): Promise<void> => {
+        for (const rec of recommendations) {
+            if (seen.has(rec.matchId)) continue;
+            seen.add(rec.matchId);
+            report.push(await publishRecommendation(db, rec, type, { now, allowAlreadyTagged: true }));
+        }
+    };
+    await applyType(result.freeRecommendations, 'free');
+    await applyType(result.paidRecommendations, 'paid');
+    await applyType(result.vipRecommendations, 'vip');
+
+    const errors = report.filter((entry) => entry.status === 'failed');
+    const { error, count } = await db
+        .from('analysis_results')
+        .update({ approve_report: report, updated_at: new Date().toISOString() }, { count: 'exact' })
+        .eq('id', result._id);
+    const resultError = error?.message ?? (count !== 1 ? `expected to update 1 analysis result, updated ${count ?? 0}` : undefined);
+
+    return {
+        success: errors.length === 0 && resultError === undefined,
+        date: result.date,
+        resultId: result._id,
+        applied: report.filter((entry) => entry.status === 'published').length,
+        report,
+        errors,
+        ...(resultError ? { resultError } : {}),
+    };
 }
 
 // --- DeepSeek port (api.analysis.runAnalysis — automated daily picks) ---
@@ -377,7 +555,7 @@ async function callDeepSeek(systemPrompt: string, userPrompt: string, apiKey: st
             Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
-            model: DEEPSEEK_MODEL,
+            model: getDeepSeekModel(),
             messages: [
                 { role: 'system', content: systemPrompt },
                 { role: 'user', content: userPrompt },
@@ -660,8 +838,10 @@ export async function runAutomatedAnalysis(
     db: SupabaseClient,
     input: { date: string },
 ): Promise<RunAutomatedAnalysisResult> {
-    const apiKey = process.env.API_FOOTBALL_KEY;
-    if (!apiKey) throw new Error('API_FOOTBALL_KEY not configured');
+    const apiFootballKey = process.env.API_FOOTBALL_KEY?.trim();
+    if (!apiFootballKey) throw new Error('API_FOOTBALL_KEY is not configured');
+    const deepSeekApiKey = process.env.DEEPSEEK_API_KEY?.trim();
+    if (!deepSeekApiKey) throw new Error('DEEPSEEK_API_KEY is not configured');
     const errors: string[] = [];
 
     // 1. Read the STORED af- matches for the date (tier 'unassigned', no
@@ -699,9 +879,9 @@ export async function runAutomatedAnalysis(
     const predictionsFailed = shortlist.length - predictionsOk;
 
     // 4. ONE batched DeepSeek call: analyst, then verifier.
-    const analystOut = await callDeepSeek(SYSTEM_PROMPT_API_ANALYST, buildAnalystPrompt(shortlist, predictions), apiKey);
+    const analystOut = await callDeepSeek(SYSTEM_PROMPT_API_ANALYST, buildAnalystPrompt(shortlist, predictions), deepSeekApiKey);
     const analystPicks = parsePicks(analystOut.picks);
-    const verifierOut = await callDeepSeek(SYSTEM_PROMPT_API_VERIFIER, buildVerifierPrompt(analystPicks), apiKey);
+    const verifierOut = await callDeepSeek(SYSTEM_PROMPT_API_VERIFIER, buildVerifierPrompt(analystPicks), deepSeekApiKey);
     const verifierPicks = parsePicks(verifierOut.adjustedRecommendations);
     const verified = typeof verifierOut.verified === 'boolean' ? verifierOut.verified : false;
     const removedCount = parseRemovedMatches(verifierOut.removedMatches).length;

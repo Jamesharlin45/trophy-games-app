@@ -8,6 +8,7 @@ import {
 import { MatchData } from '@trophy-games/shared';
 import { FixturePicker, toDatetimeLocal } from '@/components/FixturePicker';
 import type { ApiFootballFixture } from '@/lib/api-football';
+import { fixtureIdFromExternalId } from '@/lib/match-utils';
 import { cn } from '@/lib/utils';
 
 interface ManualMatchModalProps {
@@ -41,7 +42,6 @@ interface FormState {
     drawOdds: string;
     awayOdds: string;
     prediction: string;
-    confidence: string;
     suggestedBet: string;
     reasoning: string;
     generatedAt: string;
@@ -96,9 +96,6 @@ const formFromMatch = (match?: MatchData | null): FormState => ({
     drawOdds: match?.odds?.draw != null ? String(match.odds.draw) : '',
     awayOdds: match?.odds?.away != null ? String(match.odds.away) : '',
     prediction: match?.aiPrediction?.prediction ?? '',
-    // An empty confidence keeps a match with no AI data "all empty" so the
-    // prediction object is omitted instead of being sent with a dummy value.
-    confidence: match?.aiPrediction ? String(match.aiPrediction.confidence) : '',
     suggestedBet: match?.aiPrediction?.suggestedBet ?? '',
     reasoning: match?.aiPrediction?.reasoning.join('\n') ?? '',
     generatedAt: match?.aiPrediction?.generatedAt ?? '',
@@ -132,6 +129,9 @@ export function ManualMatchModal({ isOpen, onClose, onSuccess, match, openPicker
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [fixturesOpen, setFixturesOpen] = useState(false);
+    // Kept only when the admin actually picked a fixture; editing any identity
+    // field clears it so a stale id can never settle the wrong match.
+    const [fixtureId, setFixtureId] = useState<number | null>(() => fixtureIdFromExternalId(match?.id ?? null));
 
     // The parent remounts this component with a new key whenever the edit
     // target changes, so the initializer always seeds the latest match data.
@@ -176,12 +176,18 @@ export function ManualMatchModal({ isOpen, onClose, onSuccess, match, openPicker
             homeTeamLogo: f.homeTeam.logo || '',
             awayTeamLogo: f.awayTeam.logo || '',
         }));
+        setFixtureId(f.id);
         setFixturesOpen(false);
     };
 
     const setText = (key: TextField) => (
         e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
-    ) => setForm(prev => ({ ...prev, [key]: e.target.value }));
+    ) => {
+        if (key === 'homeTeam' || key === 'awayTeam' || key === 'league' || key === 'timestamp') {
+            setFixtureId(null);
+        }
+        setForm(prev => ({ ...prev, [key]: e.target.value }));
+    };
 
     const handleSave = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -223,19 +229,10 @@ export function ManualMatchModal({ isOpen, onClose, onSuccess, match, openPicker
         if (form.homeScore.trim() && parseScore(form.homeScore, 'Home score') === null) return;
         if (form.awayScore.trim() && parseScore(form.awayScore, 'Away score') === null) return;
 
-        const numericConfidence = form.confidence.trim() ? Number(form.confidence) : undefined;
-        if (numericConfidence !== undefined &&
-            (!Number.isFinite(numericConfidence) || numericConfidence < 1 || numericConfidence > 100)) {
-            setError('Confidence must be between 1 and 100.');
-            return;
-        }
-
-        // The AI prediction uses a 0–100 percentage scale (no conversion).
-        // If every prediction field is empty, send no AI keys at all — Convex
-        // rejects null for v.optional fields and an omitted key leaves a
-        // stored prediction untouched on edit.
+        // If every prediction field is empty, send no AI keys at all — an
+        // omitted key leaves a stored prediction untouched on edit.
         const hasAiInput = Boolean(
-            form.prediction.trim() || form.confidence.trim() ||
+            form.prediction.trim() ||
             form.suggestedBet.trim() || form.reasoning.trim()
         );
 
@@ -246,6 +243,7 @@ export function ManualMatchModal({ isOpen, onClose, onSuccess, match, openPicker
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     ...(isEdit && match ? { matchId: match.id } : {}),
+                    ...(fixtureId !== null ? { fixtureId } : {}),
                     homeTeam: form.homeTeam.trim(),
                     awayTeam: form.awayTeam.trim(),
                     league: form.league.trim(),
@@ -266,7 +264,6 @@ export function ManualMatchModal({ isOpen, onClose, onSuccess, match, openPicker
                     result: form.result,
                     ...(hasAiInput ? {
                         prediction: form.prediction.trim(),
-                        confidence: numericConfidence ?? '',
                         suggestedBet: form.suggestedBet.trim(),
                         // One point per line; the API drops blank lines.
                         reasoning: form.reasoning,
@@ -395,11 +392,6 @@ export function ManualMatchModal({ isOpen, onClose, onSuccess, match, openPicker
                                     placeholder="e.g. 4.20" className={INPUT_CLASS} />
                             </Field>
                         </div>
-
-                        <Field label="Confidence (%)" htmlFor="match-confidence" hint="0–100 scale, the same percentage shown on tips.">
-                            <input id="match-confidence" type="number" min="1" max="100" value={form.confidence} onChange={setText('confidence')}
-                                placeholder="75" className={INPUT_CLASS} />
-                        </Field>
 
                         {/* Tier — four explicit buttons matching the schema's four values */}
                         <div className="space-y-2">

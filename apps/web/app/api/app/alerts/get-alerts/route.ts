@@ -4,6 +4,7 @@ import { createDb } from '@/lib/db/client';
 import { getAlerts } from '@/lib/db/alerts';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
 // Port of the Convex `alerts.getAlerts` query the mobile app calls.
 export async function GET(request: Request) {

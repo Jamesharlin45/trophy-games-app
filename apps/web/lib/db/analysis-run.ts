@@ -35,8 +35,13 @@ export const MAX_MATCHES_LIMIT = 30;
 
 const CHUNK_SIZE = 3; // max matches analysed per run-endpoint request — one parallel wave under the 60s limit
 const PARALLEL_WORKERS = 3; // 3 workers => each request is a wave of CHUNK_SIZE
-const DEEPSEEK_FLASH_MODEL = 'deepseek-flash';
+const DEFAULT_DEEPSEEK_MODEL = 'deepseek-chat';
 const DEEPSEEK_API_URL = 'https://api.deepseek.com/v1/chat/completions';
+
+function getDeepSeekModel(): string {
+    const configured = process.env.DEEPSEEK_MODEL?.trim();
+    return configured && configured.length > 0 ? configured : DEFAULT_DEEPSEEK_MODEL;
+}
 const ANALYST_MAX_TOKENS = 3000;
 const VERIFIER_MAX_TOKENS = 1500;
 const CALL_TIMEOUT_MS = 45000;
@@ -184,7 +189,7 @@ async function doCallDeepSeek(
     opts: { search: boolean; maxTokens?: number },
 ): Promise<DeepSeekCallResult> {
     const body: Record<string, unknown> = {
-        model: DEEPSEEK_FLASH_MODEL,
+        model: getDeepSeekModel(),
         messages: [
             { role: 'system', content: system },
             { role: 'user', content: user },
@@ -723,7 +728,7 @@ async function ensureAnalysisResultRow(
         free_recommendations: [],
         paid_recommendations: [],
         vip_recommendations: [],
-        model: DEEPSEEK_FLASH_MODEL,
+        model: getDeepSeekModel(),
         generated_at: now,
         created_at: now,
     });

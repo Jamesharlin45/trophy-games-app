@@ -5,6 +5,7 @@ import { getByTypeAndDate } from '@/lib/db/matches';
 import type { MatchTier } from '@/lib/db/types';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
 const MATCH_TIERS: readonly MatchTier[] = ['free', 'paid', 'vip', 'unassigned'];
 
@@ -39,7 +40,10 @@ export async function GET(request: Request) {
     }
 
     const db = createDb();
-    if (!db) return NextResponse.json([]);
+    if (!db) {
+        console.error('[API App Matches ByTypeAndDate] Supabase not configured');
+        return NextResponse.json({ error: 'Supabase not configured' }, { status: 503 });
+    }
 
     try {
         return NextResponse.json(await getByTypeAndDate(db, matchType, date, limit, {
@@ -47,7 +51,8 @@ export async function GET(request: Request) {
             excludeVoid: true,
         }));
     } catch (error) {
-        console.error('[API App Matches ByTypeAndDate] Error:', error);
-        return NextResponse.json({ error: 'Failed to load matches' }, { status: 500 });
+        const message = error instanceof Error ? error.message : String(error);
+        console.error('[API App Matches ByTypeAndDate] Error:', message);
+        return NextResponse.json({ error: 'Failed to load matches', details: message }, { status: 500 });
     }
 }

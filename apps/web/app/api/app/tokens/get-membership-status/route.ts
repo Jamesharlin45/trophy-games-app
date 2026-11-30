@@ -4,6 +4,7 @@ import { createDb } from '@/lib/db/client';
 import { getMembershipStatus, type TokenType } from '@/lib/db/tokens';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
 function isTokenType(value: string | null): value is TokenType {
     return value === 'vip' || value === 'paid';

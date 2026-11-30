@@ -4,6 +4,7 @@ import { createDb } from '@/lib/db/client';
 import { registerPushToken } from '@/lib/db/devices';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
 function readString(value: unknown): string | undefined {
     return typeof value === 'string' ? value : undefined;

@@ -1,10 +1,12 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import {
-    approveMembershipRequest,
+    createToken,
+    deleteTokenHard,
     deleteRequestHard,
     extendMembershipRequestToken,
     getAllRequests,
+    markMembershipRequestApproved,
     rejectMembershipRequest,
     revokeMembershipRequest,
 } from '@/lib/db/tokens';
@@ -15,11 +17,12 @@ import {
     maskEmail,
     normalizeEmail,
     recordEmailFailure,
+    sendDueEmails,
 } from '@/lib/db/email-outbox';
 import { redactSmtpSecrets } from '@/lib/email-diagnostics';
-import { scheduleTokenEmail } from '@/lib/email-opportunistic';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
 function generateToken(type: string): string {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -96,7 +99,9 @@ export async function POST(request: Request) {
             // address and never the SMTP_FROM/SMTP_USER address.
             const storedEmail = normalizeEmail(req.email ?? '');
             const typedEmail = typeof body.email === 'string' ? normalizeEmail(body.email) : '';
-            const recipient = isValidEmail(storedEmail) ? storedEmail : typedEmail;
+            // Never replace a stored address with one typed into the dialog:
+            // a bad address on the request must be corrected at its source.
+            const recipient = storedEmail || typedEmail;
             if (!recipient) {
                 return NextResponse.json(
                     { error: 'No email on this request', needsEmail: true, requestId, requestDeviceId: req.deviceId },
@@ -111,21 +116,25 @@ export async function POST(request: Request) {
             }
 
             const token = generateToken(req.type);
-            const approved = await approveMembershipRequest(db, {
-                requestId,
+
+            // Only mark the request approved after the email is accepted.
+            // Create the access token first because the outbox sender checks
+            // that the token exists and is active before sending.
+            await createToken(db, {
                 token,
+                deviceId: req.deviceId,
+                username: req.username,
+                type: req.type,
                 matchId,
                 expiresAt,
-                email: recipient,
             });
-            if (!approved.success) return NextResponse.json({ error: 'Request not found' }, { status: 404 });
 
             let queued: Awaited<ReturnType<typeof enqueueTokenEmail>>;
             try {
                 queued = await enqueueTokenEmail(db, {
                     token,
                     toEmail: recipient,
-                    tier: approved.type ?? req.type,
+                    tier: req.type,
                     expiresAt,
                     requestId,
                     dueNow: true,
@@ -137,45 +146,113 @@ export async function POST(request: Request) {
                 await recordEmailFailure(db, {
                     token,
                     toEmail: recipient,
-                    tier: approved.type ?? req.type,
+                    tier: req.type,
                     expiresAt,
                     requestId,
                     reason,
-                });
+                }).catch(() => undefined);
                 queued = { success: false, reason };
             }
 
             if (!queued.success) {
+                await deleteTokenHard(db, token).catch(() => undefined);
                 return NextResponse.json({
-                    success: true,
+                    success: false,
+                    error: queued.reason,
                     token,
                     requestId,
-                    deviceId: approved.deviceId,
-                    username: approved.username,
-                    type: approved.type ?? req.type,
+                    deviceId: req.deviceId,
+                    username: req.username,
+                    type: req.type,
                     email: maskEmail(recipient),
                     emailStatus: 'failed',
                     emailError: redactSmtpSecrets(queued.reason),
                     needsEmail: false,
-                });
+                }, { status: 500 });
             }
 
-            // Due now: send inside after() once the response is flushed.
-            scheduleTokenEmail(token);
+            // Send synchronously so we only approve after SMTP acceptance.
+            try {
+                await sendDueEmails(db, { token, limit: 5 });
+            } catch (error) {
+                const reason = redactSmtpSecrets(
+                    error instanceof Error ? error.message : 'Failed to send email',
+                );
+                await recordEmailFailure(db, {
+                    token,
+                    toEmail: recipient,
+                    tier: req.type,
+                    expiresAt,
+                    requestId,
+                    reason,
+                }).catch(() => undefined);
+                await deleteTokenHard(db, token).catch(() => undefined);
+                return NextResponse.json({
+                    success: false,
+                    error: reason,
+                    token,
+                    requestId,
+                    deviceId: req.deviceId,
+                    username: req.username,
+                    type: req.type,
+                    email: maskEmail(recipient),
+                    emailStatus: 'failed',
+                    emailError: reason,
+                    needsEmail: false,
+                }, { status: 500 });
+            }
+
             const statuses = await getEmailStatusesForTokens(db, [token]);
-            const state = emailState(statuses.get(token)?.status ?? (queued.action === 'already_sent' ? 'sent' : 'pending'));
+            const status = statuses.get(token);
+            const state = emailState(status?.status);
+            if (state !== 'sent') {
+                const reason = redactSmtpSecrets(status?.lastError ?? 'Email was not accepted by the mail server');
+                await deleteTokenHard(db, token).catch(() => undefined);
+                return NextResponse.json({
+                    success: false,
+                    error: reason,
+                    token,
+                    requestId,
+                    deviceId: req.deviceId,
+                    username: req.username,
+                    type: req.type,
+                    email: maskEmail(recipient),
+                    emailStatus: 'failed',
+                    emailError: reason,
+                    needsEmail: false,
+                }, { status: 500 });
+            }
+
+            try {
+                await markMembershipRequestApproved(db, { requestId, token, email: recipient });
+            } catch (error) {
+                const reason = redactSmtpSecrets(
+                    error instanceof Error ? error.message : 'Failed to mark request approved after email was sent',
+                );
+                console.error('[API] Email sent but request approval update failed:', reason);
+                return NextResponse.json({
+                    success: false,
+                    error: `Email was sent to ${maskEmail(recipient)}, but saving the approval failed: ${reason}. Use Resend/repair carefully.`,
+                    token,
+                    requestId,
+                    deviceId: req.deviceId,
+                    username: req.username,
+                    type: req.type,
+                    email: maskEmail(recipient),
+                    emailStatus: 'sent',
+                    emailError: reason,
+                }, { status: 500 });
+            }
+
             return NextResponse.json({
                 success: true,
                 token,
                 requestId,
-                deviceId: approved.deviceId,
-                username: approved.username,
-                type: approved.type ?? req.type,
+                deviceId: req.deviceId,
+                username: req.username,
+                type: req.type,
                 email: maskEmail(recipient),
-                emailStatus: state,
-                ...(statuses.get(token)?.lastError
-                    ? { emailError: redactSmtpSecrets(statuses.get(token)?.lastError ?? '') }
-                    : {}),
+                emailStatus: 'sent',
             });
         }
 
