@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { toIso } from '@/lib/db/dates';
 import { createDb } from '@/lib/db/client';
 import { deleteOldMatches } from '@/lib/db/cleanup';
 import { syncResults } from '@/lib/sync-results';
@@ -23,7 +24,7 @@ async function runRetention(db: NonNullable<ReturnType<typeof createDb>>): Promi
     const parsed = Number(raw);
     const days = Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 3;
     if (days === 0) return { enabled: false, days, before: null, deleted: 0 };
-    const before = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const before = toIso(Date.now() - days * 24 * 60 * 60 * 1000).slice(0, 10);
     try {
         const preview = await deleteOldMatches(db, {
             before,

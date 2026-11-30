@@ -1,4 +1,6 @@
-import { NextResponse, after } from 'next/server';
+import { NextResponse } from 'next/server';
+import { nowIso } from '@/lib/db/dates';
+import { after } from '@/lib/server-after';
 import { triggerDueEmailsIfDue } from '@/lib/email-opportunistic';
 import { createDb } from '@/lib/db/client';
 import { getPublishedFinishedMatches, toAppResult } from '@/lib/db/matches';
@@ -56,7 +58,7 @@ export async function GET(request: Request) {
     const tz = parseTimezoneOffset(searchParams.get('tz'));
     const rawDate = searchParams.get('date');
     const defaultDate = tz === null
-        ? new Date().toISOString().slice(0, 10)
+        ? nowIso().slice(0, 10)
         : todayLocalDay(new Date(), tz);
     const date = rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : defaultDate;
 

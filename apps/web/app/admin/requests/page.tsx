@@ -171,11 +171,11 @@ export default function AdminRequestsPage() {
             });
             const data = await res.json();
             if (!res.ok || data.error) throw new Error(data.error || 'Failed');
-            await reload();
             toast.success('Access removed');
         } catch (e) {
             toast.error(e instanceof Error ? e.message : 'Failed to remove access');
         } finally {
+            await reload();
             setProcessingId(null);
         }
     };
@@ -190,11 +190,11 @@ export default function AdminRequestsPage() {
             });
             const data = await res.json();
             if (!res.ok || data.error) throw new Error(data.error || 'Failed');
-            await reload();
             toast.success(`Extended to ${new Date(data.expiresAt).toLocaleDateString()}`);
         } catch (e) {
             toast.error(e instanceof Error ? e.message : 'Failed to extend access');
         } finally {
+            await reload();
             setProcessingId(null);
         }
     };
@@ -215,11 +215,11 @@ export default function AdminRequestsPage() {
             const data = await res.json().catch(() => null) as { error?: string } | null;
             if (!res.ok || data?.error) throw new Error(data?.error || 'Failed to delete request');
             setApprovalResult((previous) => (previous?.requestId === req._id ? null : previous));
-            await reload();
             toast.success('Request, token and pending emails deleted');
         } catch (e) {
             toast.error(e instanceof Error ? e.message : 'Failed to delete request');
         } finally {
+            await reload();
             setProcessingId(null);
         }
     };
@@ -252,6 +252,7 @@ export default function AdminRequestsPage() {
         } catch (e) {
             toast.error(e instanceof Error ? e.message : 'Failed to resend email');
         } finally {
+            await reload();
             setProcessingId(null);
         }
     };
@@ -271,6 +272,7 @@ export default function AdminRequestsPage() {
                 email?: string;
                 emailStatus?: EmailState;
                 emailError?: string;
+                message?: string;
                 username?: string;
                 deviceId?: string;
                 type?: 'vip' | 'paid';
@@ -301,19 +303,22 @@ export default function AdminRequestsPage() {
                     setTimeout(() => setCopiedToken(null), 4000);
                     setTimeout(() => void refreshApprovalResult(requestId), 1500);
                     setTimeout(() => void refreshApprovalResult(requestId), 4000);
-                    toast.success(`Request approved — email ${data.emailStatus ?? 'queued'}${data.email ? ` to ${data.email}` : ''}`);
+                    if (data.emailStatus === 'failed') {
+                        toast.warning(data.message ?? `Approved, but the email failed: ${data.emailError ?? 'unknown reason'}`);
+                    } else {
+                        toast.success(data.message ?? `Request approved — email ${data.emailStatus ?? 'queued'}${data.email ? ` to ${data.email}` : ''}`);
+                    }
                 } else {
                     throw new Error(data?.error || 'Failed to approve request');
                 }
             } else if (action === 'reject') {
                 toast.success('Request rejected successfully.');
             }
-
-            await reload();
         } catch (e) {
             console.error(e);
             toast.error(e instanceof Error ? e.message : `Failed to ${action} request`);
         } finally {
+            await reload();
             setProcessingId(null);
         }
     };
@@ -353,11 +358,16 @@ export default function AdminRequestsPage() {
                 )}>
                     <div className="flex items-center gap-2 font-semibold text-sm text-zinc-900 dark:text-zinc-50">
                         {approvalResult.emailStatus === 'failed' ? <AlertTriangle size={16} className="text-red-500" /> : <Mail size={16} className="text-blue-500" />}
-                        Email {approvalResult.emailStatus === 'none' ? 'not sent' : approvalResult.emailStatus} for this approval
+                        {approvalResult.emailStatus === 'failed'
+                            ? 'Approved, but the email failed'
+                            : `Email ${approvalResult.emailStatus === 'none' ? 'not sent' : approvalResult.emailStatus} for this approval`}
                     </div>
                     <p className="text-xs text-zinc-600 dark:text-zinc-300">
                         Recipient: <span className="font-mono">{approvalResult.email || 'unknown'}</span>
                         {' '}· {approvalResult.type.toUpperCase()} · {approvalResult.username || approvalResult.deviceId || 'user'}
+                    </p>
+                    <p className="font-mono text-xs break-all text-zinc-700 dark:text-zinc-200">
+                        Token (read back from the database): {approvalResult.token}
                     </p>
                     {approvalResult.emailError && (
                         <p className="text-xs text-red-600 dark:text-red-400 break-words">Error: {approvalResult.emailError}</p>

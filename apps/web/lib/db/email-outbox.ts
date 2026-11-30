@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { sendMail } from '@/lib/mailer';
+import { sendMail, type TransporterFactory } from '@/lib/mailer';
 import { isValidDeviceId } from '@/lib/device-id';
+import { nowIso, toIso } from './dates';
 
 /** Server-side helpers for the `email_outbox` table. Rows are created by the
  * purchase email endpoint and by admin approvals / resends, and sent by
@@ -95,9 +96,8 @@ export function maskEmail(email: string): string {
 }
 
 function nextSendAfter(dueNow?: boolean): string {
-    const now = new Date();
-    const sendAt = dueNow ? now : new Date(now.getTime() + EMAIL_DELAY_MINUTES * 60_000);
-    return sendAt.toISOString();
+    const nowMs = Date.now();
+    return dueNow ? toIso(nowMs) : toIso(nowMs + EMAIL_DELAY_MINUTES * 60_000);
 }
 
 async function setPurchaseEmailColumn(
@@ -123,7 +123,7 @@ async function deviceHasRecentOutboxRow(db: SupabaseClient, deviceId: string): P
     const purchaseIds = ((devicePurchases ?? []) as Array<{ id: string }>).map((p) => p.id);
     if (purchaseIds.length === 0) return false;
 
-    const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const since = toIso(Date.now() - 60 * 60 * 1000);
     const { data, error } = await db
         .from('email_outbox')
         .select('id')
@@ -301,7 +301,7 @@ export async function recordEmailFailure(
         body_html: body.html,
         token: input.token,
         request_id: input.requestId ?? null,
-        send_after: new Date().toISOString(),
+        send_after: nowIso(),
         attempts: 5,
         last_error: input.reason,
     });
@@ -437,14 +437,18 @@ function isSendable(
  * an attempt + last_error. */
 export async function sendDueEmails(
     db: SupabaseClient,
-    options: { limit?: number; token?: string } = {},
+    options: { limit?: number; token?: string; transporterFactory?: TransporterFactory } = {},
 ): Promise<SendDueEmailsResult> {
     const limit = Math.max(1, Math.min(options.limit ?? 20, 50));
-    const now = new Date();
+    // send_after is a timestamptz column: PostgREST needs an ISO string here.
+    // A Date object would be serialized with Date.toString() and rejected by
+    // Postgres with `invalid input syntax for type timestamp with time zone`.
+    const nowMs = Date.now();
+    const nowIsoValue = toIso(nowMs);
     let query = db
         .from('email_outbox')
         .select('id, token, purchase_id, attempts, to_email, subject, body_text, body_html')
-        .lte('send_after', now)
+        .lte('send_after', nowIsoValue)
         .lt('attempts', 5)
         .is('sent_at', null)
         .is('cancelled_at', null)
@@ -467,7 +471,7 @@ export async function sendDueEmails(
     >;
     for (const row of dueRows) {
         const { purchase, token } = await fetchPurchaseAndToken(db, row);
-        if (!isSendable(purchase, token, now)) {
+        if (!isSendable(purchase, token, new Date(nowMs))) {
             const cancelReason = !token
                 ? 'Access token no longer exists; email cancelled'
                 : purchase?.status === 'revoked'
@@ -477,7 +481,7 @@ export async function sendDueEmails(
                         : 'Access token expired; email cancelled';
             const { error: cancelError } = await db
                 .from('email_outbox')
-                .update({ cancelled_at: new Date().toISOString(), last_error: cancelReason })
+                .update({ cancelled_at: nowIsoValue, last_error: cancelReason })
                 .eq('id', row.id);
             if (cancelError) throw new Error(cancelError.message);
             result.cancelled += 1;
@@ -489,14 +493,14 @@ export async function sendDueEmails(
             subject: row.subject,
             text: row.body_text,
             html: row.body_html ?? undefined,
-        });
+        }, options.transporterFactory ? { transporterFactory: options.transporterFactory } : {});
         if (mail.ok) {
             // sendMail only reports ok when the provider accepted this exact
             // recipient and rejected nobody — never mark a soft failure sent.
             const { error: updateError } = await db
                 .from('email_outbox')
                 .update({
-                    sent_at: new Date().toISOString(),
+                    sent_at: nowIsoValue,
                     attempts: row.attempts + 1,
                     last_error: null,
                     provider_response: mail.response,

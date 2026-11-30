@@ -1,3 +1,4 @@
+import { nowIso } from '@/lib/db/dates';
 const DEEPSEEK_API_URL = "https://api.deepseek.com/v1/chat/completions";
 const DEFAULT_DEEPSEEK_MODEL = "deepseek-chat";
 
@@ -205,7 +206,7 @@ ${matchData}`;
     freeRecommendations: parsed.freeRecommendations || [],
     paidRecommendations: parsed.paidRecommendations || [],
     vipRecommendations: parsed.vipRecommendations || [],
-    generatedAt: new Date().toISOString(),
+    generatedAt: nowIso(),
     model: getDeepSeekModel(),
   };
 }

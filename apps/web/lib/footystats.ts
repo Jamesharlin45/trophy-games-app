@@ -5,6 +5,7 @@ const FOOTYSTATS_BASE_URL = 'http://us3.bot-hosting.net:20562';
 const FOOTYSTATS_CDN = 'https://cdn.footystats.org/img';
 
 import { MatchData } from '@trophy-games/shared';
+import { nowIso } from '@/lib/db/dates';
 
 function resolveLogo(...candidates: unknown[]): string | undefined {
   for (const c of candidates) {
@@ -88,7 +89,7 @@ function toMatchData(raw: FootyStatsRawMatch, league: FootyStatsLeagueGroup): Ma
     detailedOdds: undefined,
     result: undefined,
     isHistory: false,
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso(),
   };
 }
 
@@ -209,7 +210,7 @@ export async function fetchFootyStatsMatchStats(matchId: string): Promise<Partia
 
   const timestamp = typeof d.date_unix === 'number'
     ? new Date((d.date_unix as number) * 1000).toISOString()
-    : new Date().toISOString();
+    : nowIso();
 
   const scoresAvailable = d.status !== 'incomplete' && d.status !== '';
 
@@ -431,7 +432,7 @@ export async function fetchFootyStatsMatchStats(matchId: string): Promise<Partia
       history: h2hHistory.length > 0 ? h2hHistory : [],
     } : undefined,
     detailedOdds,
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso(),
   };
 }
 

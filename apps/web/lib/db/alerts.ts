@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { nowIso } from '@/lib/db/dates';
 
 /** Port of the Convex `alerts` doc shape (camelCase) — the JSON the mobile
  * app reads from `api.alerts.getAlerts`. */
@@ -80,7 +81,7 @@ export async function createAlert(
     db: SupabaseClient,
     input: { title: string; body: string; deviceId?: string; data?: unknown },
 ): Promise<void> {
-    const now = new Date().toISOString();
+    const now = nowIso();
     await db.from('alerts').insert({
         convex_id: crypto.randomUUID(),
         convex_created_at: now,

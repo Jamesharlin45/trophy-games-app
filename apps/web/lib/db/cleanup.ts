@@ -9,6 +9,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { nowIso } from '@/lib/db/dates';
 import { hasResult, isFinalStatus, isPublishedTier, isUnpublishedPick, PUBLISHED_TIERS } from '@/lib/match-utils';
 import type { MatchTier } from './types';
 
@@ -79,7 +80,7 @@ const BATCH_SIZE = 200;
 const MAX_SAMPLES = 5;
 
 function todayUtc(): string {
-    return new Date().toISOString().slice(0, 10);
+    return nowIso().slice(0, 10);
 }
 
 function validateBefore(before: string): string {

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { nowIso } from '@/lib/db/dates';
 import { createDb } from '@/lib/db/client';
 import { createMatch, deleteMatch, getAll, getById, updateMatch } from '@/lib/db/matches';
 import type { AiPrediction, MatchUpdateFields } from '@/lib/db/types';
@@ -103,7 +104,7 @@ export async function POST(req: Request) {
                 confidence: numericConfidence,
                 reasoning: aiReasoning,
                 ...(aiSuggestedBet ? { suggestedBet: aiSuggestedBet } : {}),
-                generatedAt: new Date().toISOString(),
+                generatedAt: nowIso(),
             };
         }
 
@@ -288,7 +289,7 @@ export async function PUT(req: Request) {
                     confidence,
                     reasoning,
                     ...(suggestedBet ? { suggestedBet } : {}),
-                    generatedAt: generatedAt || new Date().toISOString(),
+                    generatedAt: generatedAt || nowIso(),
                 };
             }
         }
