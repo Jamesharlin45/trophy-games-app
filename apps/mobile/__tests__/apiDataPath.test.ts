@@ -23,7 +23,7 @@ interface FetchCall { url: string; init?:RequestInit }
 
 /** Queue a one-shot fetch result while still recording the request. */
 function enqueue(body: unknown, status = 200) {
-    (globalThis.fetch as jest.Mock).mockImplementationOnce(async (url, init) => {
+    (globalThis.fetch as unknown as jest.Mock).mockImplementationOnce(async (url, init) => {
         callsForCurrentTest.push({ url: String(url), init: init as RequestInit | undefined });
         return response(body, status);
     });
@@ -151,6 +151,30 @@ describe('mobile web API data path', () => {
         expect(history.strikeRate).toBe(50);
     });
 
+    it('GET /matches/history sends the phone timezone offset as tz', async () => {
+        const payload = { matches: [{ id: 'h-tz', result: 'win', matchType: 'free' }], strikeRate: 100, strikeRate30d: 100 };
+        enqueue(payload);
+
+        await client.api.matches.history(200, TODAY, -180);
+
+        expect(calls[0].url).toBe(
+            `${productionApiUrl()}/api/app/matches/history?limit=200&date=${TODAY}&tz=-180`,
+        );
+    });
+
+    it('deployed history route accepts tz and returns tier, pick, score and result', () => {
+        const route = fs.readFileSync(path.join(ROOT, 'apps/web/app/api/app/matches/history/route.ts'), 'utf8');
+        expect(route).toContain("searchParams.get('tz')");
+        expect(route).toContain('getPublishedFinishedMatches');
+        expect(route).toContain('result: historyResult(m)');
+        expect(route).toContain('strikeRateOf(dateMatches)');
+
+        const db = fs.readFileSync(path.join(ROOT, 'apps/web/lib/db/matches.ts'), 'utf8');
+        expect(db).toContain('matchType: row.tier ?? undefined');
+        expect(db).toContain('const parsedScore = parseScore(row.score)');
+        expect(db).toContain('aiPrediction: toAppAiPrediction(row.ai_prediction)');
+    });
+
     it('enforces tier, history and unpublished-pick rules from the web endpoints', () => {
         const byType = fs.readFileSync(path.join(ROOT, 'apps/web/app/api/app/matches/by-type-and-date/route.ts'), 'utf8');
         expect(byType).toContain("'free', 'paid', 'vip', 'unassigned'");
@@ -158,8 +182,8 @@ describe('mobile web API data path', () => {
         expect(byType).toContain('excludeVoid: true');
 
         const db = fs.readFileSync(path.join(ROOT, 'apps/web/lib/db/matches.ts'), 'utf8');
-        expect(db).toContain("row.tier === 'unassigned'");
-        expect(db).toContain("startsWith('af-')");
+        expect(db).toContain('isUnpublishedPick(row.tier, row.external_id)');
+        expect(db).toContain('external_id.like.af-*');
         expect(db).toContain("m.matchType === 'free' || m.matchType === 'vip' || m.matchType === 'paid'");
         expect(db).toContain('Boolean(m.aiPrediction)');
         expect(db).toContain("fromDetails?.outcome === 'void' || fromSpread?.outcome === 'void'");

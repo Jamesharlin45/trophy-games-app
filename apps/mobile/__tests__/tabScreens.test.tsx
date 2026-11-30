@@ -111,7 +111,7 @@ describe('tab screens render real content', () => {
         expectTextVisible(screen, 'Fixture Town');
         expectTextVisible(screen, 'Generic United');
         expectTextVisible(screen, kickoffTime());
-        expectTextVisible(screen, 'Free');
+        expectTextVisible(screen, /^FREE$/);
     });
 
     it('Home: empty state when the API returns no matches', async () => {
@@ -155,7 +155,7 @@ describe('tab screens render real content', () => {
         env.matchesByType.paid = [serverMatch({ ...FIXTURE_D_UPCOMING_PAID_LOCKED, matchDate: TODAY, timestamp: `${TODAY}T19:00:00Z` })];
         const screen = await renderScreen(PaidTipsScreen);
         expectTextVisible(screen, 'Fixture Town');
-        expectTextVisible(screen, 'Paid');
+        expectTextVisible(screen, /^PREMIUM$/);
     });
 
     it('Store: hero and all three plan cards with prices', async () => {
@@ -177,7 +177,7 @@ describe('tab screens render real content', () => {
         };
         const screen = await renderScreen(WinsScreen);
         expect((screen.getAllByText(String(new Date().getDate())).length)).toBeGreaterThan(0);
-        expectTextVisible(screen, '68%');
+        expectTextVisible(screen, '50%');
         expectTextVisible(screen, '71%');
         expectTextVisible(screen, 'WIN');
         expectTextVisible(screen, 'LOSS');

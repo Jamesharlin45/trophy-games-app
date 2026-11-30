@@ -56,8 +56,17 @@ export type MatchTier = 'free' | 'paid' | 'vip' | 'unassigned';
 /** A match document as returned by the API (same shape as the old Convex doc). */
 export type ApiMatch = MatchData & { _id?: string };
 
-/** Result vocabulary of GET /api/app/matches/history: won/lost/void/pending. */
-export type HistoryResult = 'won' | 'lost' | 'void' | 'pending';
+/** Result vocabulary of GET /api/app/matches/history. The deployed route
+ * returns 'pending' | 'win' | 'lose' | 'draw'; older payloads used
+ * 'won' / 'lost' / 'void', so both sets are accepted. */
+export type HistoryResult =
+    | 'won'
+    | 'lost'
+    | 'void'
+    | 'pending'
+    | 'win'
+    | 'lose'
+    | 'draw';
 
 export interface HistoryResponse {
     /** Finished matches with a published tip for the selected date. */
@@ -250,8 +259,10 @@ export const api = {
             request<ApiMatch[]>('/matches/by-date', { query: { date } }),
         all: (limit?: number) =>
             request<ApiMatch[]>('/matches/all', { query: { limit } }),
-        history: (limit?: number, date?: string) =>
-            request<HistoryResponse>('/matches/history', { query: { limit, date } }),
+        /** `tz` is the phone's getTimezoneOffset() in minutes; the server uses it
+         * to bucket finished matches into the caller's local calendar day. */
+        history: (limit?: number, date?: string, tz?: number) =>
+            request<HistoryResponse>('/matches/history', { query: { limit, date, tz } }),
         byId: (matchId: string) =>
             request<ApiMatch | null>('/matches/by-id', { query: { matchId } }),
     },

@@ -49,6 +49,10 @@ export interface ThemeColors {
     blue10: string;
     /** Text colour on opaque surfaces (equal to `text` by design). */
     onSurface: string;
+    /** Tier badge fills. Labels use `onColor()`; each fill has >= 4.5:1 contrast. */
+    tierFree: string;
+    tierVip: string;
+    tierPaid: string;
 }
 
 export interface AccentTokens {
@@ -84,6 +88,9 @@ export interface ThemeBase {
     gray5: string;
     orange9: string;
     blue10: string;
+    tierFree: string;
+    tierVip: string;
+    tierPaid: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -155,6 +162,10 @@ export const darkBase: ThemeBase = {
     gray5: '#242830',
     orange9: '#F97316',
     blue10: '#3B82F6',
+    // Light fills on Dark surfaces: dark label ink (onColor) at > 11:1.
+    tierFree: '#86EFAC',
+    tierVip: '#C4B5FD',
+    tierPaid: '#FCD34D',
 };
 
 export const lightBase: ThemeBase = {
@@ -172,6 +183,10 @@ export const lightBase: ThemeBase = {
     gray5: '#D1D5DB', // From our branch's light palette
     orange9: '#F97316',
     blue10: '#3B82F6',
+    // Deep fills on Light surfaces: white label ink (onColor) at > 7:1.
+    tierFree: '#166534',
+    tierVip: '#6D28D9',
+    tierPaid: '#92400E',
 };
 
 export const dark: ThemeColors = {

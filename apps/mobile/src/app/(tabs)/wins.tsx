@@ -1,117 +1,134 @@
+/**
+ * Analysis (history) tab: finished tips for the phone's local day.
+ *
+ * The deployed history endpoint accepts `tz` (getTimezoneOffset minutes) and
+ * already returns only finished matches for that local day, with tier, final
+ * score, pick and result. Focus refreshes, a 2-minute poll while any visible
+ * row is pending, and pull-to-refresh keep the feed current.
+ */
+
 import { View, Text, ScrollView, StyleSheet, RefreshControl, TouchableOpacity } from 'react-native';
 import { CheckCircle2, Trophy, TrendingUp } from 'lucide-react-native';
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useRef } from 'react';
+import { useRouter } from 'expo-router';
 import { MatchSectionList } from '../../components/neon/MatchSectionList';
-import { NeonPill, type NeonTone } from '../../components/neon/NeonPill';
 import { onColor, readableAccent } from '../../components/neon/tokens';
 import { DatePickerStrip } from '../../components/DatePickerStrip';
 import { SkeletonList } from '../../components/Skeleton';
+import { Badge, type BadgeTone } from '../../components/design/Badge';
+import { isTierLocked, type BadgeTier } from '../../components/TierBadge';
 import { useTheme } from '../../context/ThemeContext';
 import type { ThemeColors } from '../../theme/colors';
 import { typography } from '../../theme/typography';
 import { api } from '../../api/client';
-import type { ApiMatch, HistoryResponse, HistoryResult } from '../../api/client';
+import type { ApiMatch, HistoryResponse } from '../../api/client';
 import { useScreenQuery } from '../../hooks/useLiveQuery';
-import { safeString, safeDateKey } from '../../utils/safeData';
+import { safeString } from '../../utils/safeData';
+import { localDayKey } from '../../utils/dates';
 import { withErrorBoundary } from '../../components/ScreenErrorBoundary';
 import { ScreenErrorState } from '../../components/ScreenErrorState';
 import { useMembershipAccess } from '../../hooks/useMembershipAccess';
 import i18n from '../../locales';
 
 type HistoryMatch = HistoryResponse['matches'][number];
-/** Both the history route shape and the shared ApiMatch shape are rendered
- * here, so helpers accept either result vocabulary. */
-type ScoredMatch = Omit<HistoryMatch, 'result'> & {
-    result?: HistoryResult | NonNullable<ApiMatch['result']>;
-};
+type ResultKind = Extract<BadgeTone, 'win' | 'lose' | 'void' | 'pending'>;
+type TierFilter = 'all' | BadgeTier;
 
 const toTitleCase = (str: string) =>
     str.replace(/\w\S*/g, (w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
 
-function getDateRange() {
+function getDateRange(): string[] {
     const dates: string[] = [];
     for (let i = -7; i <= 0; i++) {
         const d = new Date();
         d.setDate(d.getDate() + i);
-        dates.push(d.toISOString().split('T')[0]);
+        dates.push(localDayKey(d));
     }
     return dates;
 }
 
-/** Pick text shown under each card (pick, then suggested bet, then the
- * AI prediction sentence). Finished matches show the real prediction for
- * every tier — never the "Unlock" preview. */
-function pickText(match: ScoredMatch, access: { paid: boolean; vip: boolean }): string {
-    const locked = isLockedMatch(match, access) && !isFinishedMatch(match);
-    if (locked) return i18n.t('matchCard.lockedPreview');
-    return match.aiPrediction?.pick ?? match.aiPrediction?.suggestedBet ?? match.aiPrediction?.prediction ?? '—';
-}
-
-function isLockedMatch(match: ScoredMatch, access: { paid: boolean; vip: boolean }): boolean {
-    return (match.matchType === 'paid' && !access.paid) || (match.matchType === 'vip' && !access.vip);
-}
-
-/** History rule: finished matches show predictions for every tier; only
- * UPCOMING/LIVE matches lock. (bug: Analysis tab + match page history.) */
-function isFinishedMatch(match: ScoredMatch): boolean {
+/** Normalise both the deployed result vocabulary and the legacy one. */
+function resultOf(match: HistoryMatch | ApiMatch): ResultKind {
     const result = match.result;
-    if (result && result !== 'pending') return true;
-    return match.status === 'Finished' || match.status === 'FT' || match.status === 'AET' || match.status === 'PEN';
-}
-
-function resultOf(match: HistoryMatch): HistoryResult {
-    return match.result ?? 'pending';
-}
-
-/** Convert the history-route result vocabulary ('won'/'lost'/'void'/'pending')
- * to the stored one ('win'/'lose'/'void'/'pending') for the shared MatchRow,
- * which reads the match shape but not the result. */
-function toStoredResult(result: HistoryResult): NonNullable<ApiMatch['result']> {
-    if (result === 'won') return 'win';
-    if (result === 'lost') return 'lose';
-    return result;
+    if (result === 'win' || result === 'won') return 'win';
+    if (result === 'lose' || result === 'lost') return 'lose';
+    if (result === 'void' || result === 'draw') return 'void';
+    return 'pending';
 }
 
 function toApiMatch(match: HistoryMatch): ApiMatch {
-    return { ...match, result: toStoredResult(resultOf(match)) };
+    return { ...match, result: resultOf(match) };
 }
 
-function resultPill(result: HistoryResult | NonNullable<ApiMatch['result']>): { label: string; tone: NeonTone } {
-    if (result === 'won' || result === 'win') return { label: i18n.t('wins.resultWin'), tone: 'success' };
-    if (result === 'lost' || result === 'lose') return { label: i18n.t('wins.resultLoss'), tone: 'danger' };
-    if (result === 'void' || result === 'draw') return { label: i18n.t('wins.resultVoid'), tone: 'neutral' };
-    return { label: i18n.t('wins.resultPending'), tone: 'warning' };
+function resultBadge(result: ResultKind): { label: string; tone: ResultKind } {
+    const labels: Record<ResultKind, string> = {
+        win: i18n.t('wins.resultWin'),
+        lose: i18n.t('wins.resultLoss'),
+        void: i18n.t('wins.resultVoid'),
+        pending: i18n.t('wins.resultPending'),
+    };
+    return { label: labels[result], tone: result };
+}
+
+/** Pick shown under each row. Locked tiers are masked for non-members. */
+function pickText(match: HistoryMatch, access: { paid: boolean; vip: boolean }): string {
+    if (isTierLocked(match.matchType, access)) return i18n.t('matchCard.lockedPreview');
+    return match.aiPrediction?.pick ?? match.aiPrediction?.suggestedBet
+        ?? match.aiPrediction?.prediction ?? '—';
+}
+
+/** Strike rate for the selected chip. Void and pending are excluded. */
+function strikeRateOf(matches: HistoryMatch[]): number {
+    let won = 0;
+    let lost = 0;
+    for (const match of matches) {
+        const result = resultOf(match);
+        if (result === 'win') won += 1;
+        else if (result === 'lose') lost += 1;
+    }
+    const total = won + lost;
+    return total > 0 ? Math.round((won / total) * 100) : 0;
+}
+
+function tierOf(match: HistoryMatch): BadgeTier {
+    return match.matchType === 'vip' || match.matchType === 'paid' ? match.matchType : 'free';
 }
 
 function WinsScreen() {
+    const router = useRouter();
     const { themeColors } = useTheme();
     const styles = getStyles(themeColors);
     const accent = readableAccent(themeColors);
     const blue = onColor(themeColors.blue10);
     const [refreshing, setRefreshing] = useState(false);
     const [selectedLeague, setSelectedLeague] = useState('All');
-    const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
+    const [selectedTier, setSelectedTier] = useState<TierFilter>('all');
+    const [selectedDate, setSelectedDate] = useState<string>(() => localDayKey(new Date()));
     const access = useMembershipAccess();
+    const pendingRef = useRef(false);
 
     const {
         data: historyData,
         error,
         loading,
         refetch,
-    } = useScreenQuery(() => api.matches.history(200, selectedDate), [selectedDate], { pollMs: 60000 });
+    } = useScreenQuery(
+        () => api.matches.history(200, selectedDate, new Date().getTimezoneOffset()),
+        [selectedDate],
+        { pollMs: 120000, pollWhen: () => pendingRef.current },
+    );
 
     const history = historyData ?? { matches: [], strikeRate: 0, strikeRate30d: 0 };
-    const matches = history.matches;
-
+    const dayMatches = history.matches;
+    pendingRef.current = dayMatches.some((match) => resultOf(match) === 'pending');
     const dates = useMemo(() => getDateRange(), []);
 
-    // Finished matches for the selected date only.
-    const dayMatches = useMemo(() => {
-        return matches.filter(match => {
-            const matchDate = safeDateKey(match.matchDate) || safeDateKey(match.timestamp);
-            return matchDate === selectedDate;
-        });
-    }, [matches, selectedDate]);
+    const filters = useMemo<{ id: TierFilter; label: string }[]>(() => [
+        { id: 'all', label: i18n.t('common.all') },
+        { id: 'free', label: i18n.t('tierBadge.free') },
+        { id: 'vip', label: i18n.t('tierBadge.vip') },
+        { id: 'paid', label: i18n.t('tierBadge.paid') },
+    ], []);
 
     const uniqueLeagues = useMemo(() => {
         const counts = new Map<string, number>();
@@ -124,21 +141,28 @@ function WinsScreen() {
     }, [dayMatches]);
 
     const filteredMatches = useMemo(() => {
-        return dayMatches.filter(match => selectedLeague === 'All' || safeString(match.league) === selectedLeague);
-    }, [dayMatches, selectedLeague]);
+        return dayMatches.filter((match) => {
+            const tierMatch = selectedTier === 'all' || tierOf(match) === selectedTier;
+            const leagueMatch = selectedLeague === 'All' || safeString(match.league) === selectedLeague;
+            return tierMatch && leagueMatch;
+        });
+    }, [dayMatches, selectedLeague, selectedTier]);
 
     const onRefresh = useCallback(async () => {
         setRefreshing(true);
-        await refetch();
-        setRefreshing(false);
+        try {
+            await refetch();
+        } finally {
+            setRefreshing(false);
+        }
     }, [refetch]);
 
-    const winsCount = dayMatches.filter(m => resultOf(m) === 'won').length;
-    const totalCount = dayMatches.length;
-    const strikeRate = history.strikeRate ?? 0;
+    const winsCount = filteredMatches.filter((m) => resultOf(m) === 'win').length;
+    const totalCount = filteredMatches.length;
+    const strikeRate = strikeRateOf(filteredMatches);
     const strikeRate30d = history.strikeRate30d ?? 0;
 
-    if (error && !loading) {
+    if (error && !loading && dayMatches.length === 0) {
         return (
             <View style={[styles.container, { backgroundColor: themeColors.background }]}>
                 <ScreenErrorState message={error.message} onRetry={() => void refetch()} />
@@ -148,23 +172,51 @@ function WinsScreen() {
 
     return (
         <View style={[styles.container, { backgroundColor: themeColors.background }]}>
-
-            {/* Date strip */}
             <View style={[styles.calendarStrip, { borderBottomColor: themeColors.border }]}>
                 <DatePickerStrip
                     dates={dates}
                     selectedDate={selectedDate}
                     onSelectDate={(date) => setSelectedDate(date)}
-                    labelOverrides={{
-                        [new Date().toISOString().split('T')[0]]: 'TODAY',
-                    }}
+                    labelOverrides={{ [localDayKey(new Date())]: 'TODAY' }}
                 />
+            </View>
+
+            {/* Tier chips — All / Free / VIP / Premium */}
+            <View style={styles.filterSection}>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tierScroll}>
+                    {filters.map((filter) => {
+                        const selected = selectedTier === filter.id;
+                        return (
+                            <TouchableOpacity
+                                key={filter.id}
+                                testID={`analysis-filter-${filter.id}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={`${i18n.t('wins.filterLabel')} ${filter.label}`}
+                                onPress={() => setSelectedTier(filter.id)}
+                                style={[
+                                    styles.tierChip,
+                                    {
+                                        backgroundColor: selected ? accent : themeColors.surfaceAlt,
+                                        borderColor: selected ? accent : themeColors.border,
+                                    },
+                                ]}
+                            >
+                                <Text style={[
+                                    styles.tierChipText,
+                                    { color: selected ? themeColors.onAccent : themeColors.textSecondary },
+                                ]}>
+                                    {filter.label}
+                                </Text>
+                            </TouchableOpacity>
+                        );
+                    })}
+                </ScrollView>
             </View>
 
             {/* League filter */}
             <View style={styles.filterSection}>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.leaguesScroll}>
-                    {uniqueLeagues.map(league => (
+                    {uniqueLeagues.map((league) => (
                         <TouchableOpacity
                             key={league}
                             onPress={() => setSelectedLeague(league)}
@@ -180,7 +232,7 @@ function WinsScreen() {
                         >
                             <Text style={[
                                 styles.leagueChipText,
-                                { color: selectedLeague === league ? themeColors.onAccent : themeColors.textSecondary }
+                                { color: selectedLeague === league ? themeColors.onAccent : themeColors.textSecondary },
                             ]}>
                                 {league === 'All' ? i18n.t('common.all') : toTitleCase(league)}
                             </Text>
@@ -189,7 +241,7 @@ function WinsScreen() {
                 </ScrollView>
             </View>
 
-            {/* Stats banner */}
+            {/* Strike rate follows the selected chip */}
             <View style={[styles.statsRow, { borderBottomColor: themeColors.border }]}>
                 <View style={styles.statBox}>
                     <Trophy size={18} color={accent} />
@@ -219,6 +271,7 @@ function WinsScreen() {
                 <MatchSectionList
                     matches={filteredMatches.map(toApiMatch)}
                     access={{ paid: access.paid, vip: access.vip }}
+                    lockFinished
                     style={styles.content}
                     contentContainerStyle={styles.scrollContent}
                     refreshControl={
@@ -236,7 +289,9 @@ function WinsScreen() {
                         </View>
                     }
                     renderFooter={(match) => {
-                        const pill = resultPill(match.result ?? 'pending');
+                        const result = resultOf(match);
+                        const badge = resultBadge(result);
+                        const locked = isTierLocked(match.matchType, access);
                         return (
                             <View style={styles.metaRow}>
                                 <View style={styles.metaContent}>
@@ -246,14 +301,33 @@ function WinsScreen() {
                                     <Text style={[styles.metaText, { color: themeColors.text }]} numberOfLines={2}>
                                         {pickText(match, access)}
                                     </Text>
+                                    {locked ? (
+                                        <TouchableOpacity
+                                            onPress={() => router.push('/(tabs)/market')}
+                                            accessibilityRole="button"
+                                            accessibilityLabel={i18n.t('wins.unlock')}
+                                            style={styles.unlockBtn}
+                                        >
+                                            <Text style={[styles.unlockText, { color: accent }]}>
+                                                {i18n.t('wins.unlock')}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    ) : null}
                                 </View>
-                                <NeonPill label={pill.label} tone={pill.tone} style={styles.resultPill} />
+                                <Badge kind={badge.tone} label={badge.label} />
                             </View>
                         );
                     }}
                 />
             ) : (
-                <ScrollView contentContainerStyle={styles.emptyContainer}>
+                <ScrollView contentContainerStyle={styles.emptyContainer} refreshControl={
+                    <RefreshControl
+                        refreshing={refreshing}
+                        onRefresh={onRefresh}
+                        tintColor={accent}
+                        colors={[accent]}
+                    />
+                }>
                     <View style={[styles.emptyIconWrapper, { backgroundColor: themeColors.surfaceElevated }]}>
                         <Trophy size={36} color={themeColors.mutedText} />
                     </View>
@@ -270,11 +344,17 @@ function WinsScreen() {
 function getStyles(themeColors: ThemeColors) {
     return StyleSheet.create({
         container: { flex: 1 },
-        calendarStrip: {
-            borderBottomWidth: 1,
-            paddingBottom: 2,
-        },
+        calendarStrip: { borderBottomWidth: 1, paddingBottom: 2 },
         filterSection: { paddingHorizontal: 14, paddingTop: 8 },
+        tierScroll: { paddingVertical: 4, gap: 8 },
+        tierChip: {
+            paddingHorizontal: 14,
+            paddingVertical: 7,
+            borderRadius: 14,
+            borderWidth: 1,
+            minHeight: 32,
+        },
+        tierChipText: { ...typography.chipText, fontWeight: '700' },
         leaguesScroll: { paddingVertical: 4, gap: 8 },
         leagueChip: {
             paddingHorizontal: 12,
@@ -305,10 +385,6 @@ function getStyles(themeColors: ThemeColors) {
             marginTop: 6,
         },
         sectionTitle: { ...typography.sectionTitle },
-        loadingContainer: { paddingVertical: 60, alignItems: 'center' },
-        skeletonList: { padding: 8 },
-        fixtureGrid: { gap: 8 },
-        resultItem: { marginBottom: 2 },
         metaRow: {
             flexDirection: 'row',
             alignItems: 'center',
@@ -322,7 +398,8 @@ function getStyles(themeColors: ThemeColors) {
         metaContent: { flex: 1, gap: 3, minWidth: 0 },
         metaLabel: { fontSize: 10, fontWeight: '600', letterSpacing: 0.3 },
         metaText: { fontSize: 12, fontWeight: '500', lineHeight: 16 },
-        resultPill: { flexShrink: 0 },
+        unlockBtn: { alignSelf: 'flex-start', paddingVertical: 2 },
+        unlockText: { fontSize: 11, fontWeight: '700' },
         emptyContainer: { paddingVertical: 70, alignItems: 'center', gap: 14 },
         emptyIconWrapper: {
             width: 72,

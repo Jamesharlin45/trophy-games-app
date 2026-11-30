@@ -22,6 +22,8 @@ export interface LeagueSection {
 export interface MatchSectionListProps {
     matches: ApiMatch[];
     access: { paid: boolean; vip: boolean };
+    /** Analysis masks locked finished tips; other feeds keep them open. */
+    lockFinished?: boolean;
     renderFooter?: (match: ApiMatch, index: number) => ReactNode;
     refreshControl?: ReactElement<ComponentProps<typeof RefreshControl>>;
     contentContainerStyle?: StyleProp<ViewStyle>;
@@ -56,6 +58,7 @@ export function groupMatchesByLeague(matches: ApiMatch[]): LeagueSection[] {
 export function MatchSectionList({
     matches,
     access,
+    lockFinished = false,
     renderFooter,
     refreshControl,
     contentContainerStyle,
@@ -83,7 +86,12 @@ export function MatchSectionList({
                 />
             )}
             renderItem={({ item, index }) => (
-                <MatchRow match={item} access={access} footer={renderFooter?.(item, index)} />
+                <MatchRow
+                    match={item}
+                    access={access}
+                    lockFinished={lockFinished}
+                    footer={renderFooter?.(item, index)}
+                />
             )}
         />
     );

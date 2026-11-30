@@ -29,6 +29,9 @@ export interface TestEnv {
     storage: Map<string, string>;
     apiBaseUrl: string;
     lastRequestPath: string;
+    /** Timezone offset sent with the most recent history request (minutes). */
+    lastHistoryTz: number | null;
+    historyCallCount: number;
     lastStatus: number | null;
     lastMatchesCount: number;
     lastRequestAt: number | null;
@@ -73,6 +76,8 @@ export const env: TestEnv = {
     storage: new Map<string, string>(),
     apiBaseUrl: 'https://api.example.test',
     lastRequestPath: '',
+    lastHistoryTz: null,
+    historyCallCount: 0,
     lastStatus: null,
     lastMatchesCount: 0,
     lastRequestAt: null,
@@ -95,6 +100,8 @@ export function resetEnv(): void {
     env.storage.clear();
     env.apiBaseUrl = 'https://api.example.test';
     env.lastRequestPath = '';
+    env.lastHistoryTz = null;
+    env.historyCallCount = 0;
     env.lastStatus = null;
     env.lastMatchesCount = 0;
     env.lastRequestAt = null;

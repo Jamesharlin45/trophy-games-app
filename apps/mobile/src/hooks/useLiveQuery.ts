@@ -19,6 +19,9 @@ export interface LiveQueryOptions {
     enabled?: boolean;
     /** Poll interval in milliseconds. Only used by useScreenQuery. */
     pollMs?: number;
+    /** Optional gate for polling, e.g. only while a visible row is pending.
+     * Focus refreshes and pull-to-refresh are never gated. */
+    pollWhen?: () => boolean;
 }
 
 export interface LiveQueryResult<T> {
@@ -153,8 +156,10 @@ export function useScreenQuery<T>(
     deps: DependencyList,
     options: LiveQueryOptions = {},
 ): LiveQueryResult<T> {
-    const { enabled = true, pollMs } = options;
+    const { enabled = true, pollMs, pollWhen } = options;
     const query = useApiQuery(fetcher, deps, { enabled, deferInitial: true });
+    const pollWhenRef = useRef(pollWhen);
+    pollWhenRef.current = pollWhen;
 
     useFocusEffect(
         useCallback(() => {
@@ -165,8 +170,10 @@ export function useScreenQuery<T>(
             let interval: ReturnType<typeof setInterval> | undefined;
             if (pollMs && pollMs > 0) {
                 interval = setInterval(() => {
-                    // Poll only while the app is actually in the foreground.
-                    if (AppState.currentState === 'active') {
+                    // Poll only while the screen is focused, the app is in the
+                    // foreground, and the caller's gate (pending rows) allows it.
+                    const allowed = pollWhenRef.current?.() ?? true;
+                    if (allowed && AppState.currentState === 'active') {
                         void query.refetch();
                     }
                 }, pollMs);
