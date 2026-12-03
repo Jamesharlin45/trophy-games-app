@@ -33,35 +33,32 @@ async function expectCleanupError(input: Parameters<typeof deleteOldMatches>[1],
 describe('cleanup guard', () => {
     const before = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
-    it('accepts today and rejects a future cutoff', async () => {
+    it('rejects today, future dates and invalid modes', async () => {
         const today = new Date().toISOString().slice(0, 10);
         const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-        const preview = await deleteOldMatches(emptyDb(), {
-            before: today,
-            scopes: ['unpublished'],
-            dryRun: true,
-        });
-        expect(preview.before).toBe(today);
-        await expectCleanupError({ before: tomorrow, scopes: ['unpublished'], dryRun: true }, 400);
+        await expectCleanupError({ mode: 'before_date', date: today, scopes: ['unpublished'], dryRun: true }, 400);
+        await expectCleanupError({ mode: 'on_date', date: tomorrow, scopes: ['unpublished'], dryRun: true }, 400);
+        await expectCleanupError({ mode: 'on_date', date: 'not-a-date', scopes: ['unpublished'], dryRun: true }, 400);
     });
 
     it('requires the typed DELETE confirmation', async () => {
         await expectCleanupError(
-            { before, scopes: ['unpublished'], dryRun: false, confirm: 'delete', expectedCount: 0 },
+            { mode: 'before_date', date: before, scopes: ['unpublished'], dryRun: false, confirm: 'delete', expectedCount: 0 },
             400,
         );
     });
 
     it('rejects a stale expectedCount with 409', async () => {
         await expectCleanupError(
-            { before, scopes: ['unpublished'], dryRun: false, confirm: 'DELETE', expectedCount: 1 },
+            { mode: 'before_date', date: before, scopes: ['unpublished'], dryRun: false, confirm: 'DELETE', expectedCount: 1 },
             409,
         );
     });
 
     it('permits a real run when the fresh preview count matches', async () => {
         const result = await deleteOldMatches(emptyDb(), {
-            before,
+            mode: 'before_date',
+            date: before,
             scopes: ['unpublished'],
             dryRun: false,
             confirm: 'DELETE',

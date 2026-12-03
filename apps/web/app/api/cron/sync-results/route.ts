@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { toIso } from '@/lib/db/dates';
 import { createDb } from '@/lib/db/client';
 import { deleteOldMatches } from '@/lib/db/cleanup';
+import { backfillMissingLogos } from '@/lib/db/logos';
 import { syncResults } from '@/lib/sync-results';
 import { isCronRequestAuthorized } from '@/lib/cron-auth';
 
@@ -27,12 +28,14 @@ async function runRetention(db: NonNullable<ReturnType<typeof createDb>>): Promi
     const before = toIso(Date.now() - days * 24 * 60 * 60 * 1000).slice(0, 10);
     try {
         const preview = await deleteOldMatches(db, {
-            before,
+            mode: 'before_date',
+            date: before,
             scopes: ['unpublished'],
             dryRun: true,
         });
         const result = await deleteOldMatches(db, {
-            before,
+            mode: 'before_date',
+            date: before,
             scopes: ['unpublished'],
             dryRun: false,
             confirm: 'DELETE',
@@ -77,7 +80,15 @@ export async function GET(req: Request) {
         console.error('[Cron Sync Results] Failed:', error);
     }
     const retention = await runRetention(db);
-    const errors = [...(result?.errors ?? []), syncError, retention.error].filter(
+    let logos: Awaited<ReturnType<typeof backfillMissingLogos>> | null = null;
+    let logoError: string | null = null;
+    try {
+        logos = await backfillMissingLogos(db, { days: 3 });
+    } catch (error) {
+        logoError = error instanceof Error ? error.message : String(error);
+        console.error('[Cron Sync Results] Logo backfill failed:', error);
+    }
+    const errors = [...(result?.errors ?? []), syncError, retention.error, logoError].filter(
         (message): message is string => typeof message === 'string' && message.length > 0,
     );
     return NextResponse.json(
@@ -85,6 +96,7 @@ export async function GET(req: Request) {
             ok: errors.length === 0,
             ...(result ?? {}),
             retention,
+            logos,
             ...(errors.length > 0 ? { error: errors.join('; ') } : {}),
         },
         { status: errors.length > 0 ? 500 : 200 },

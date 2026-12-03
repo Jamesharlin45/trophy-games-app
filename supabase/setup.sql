@@ -67,6 +67,20 @@ CREATE TABLE IF NOT EXISTS matches (
     details jsonb NULL
 );
 
+-- API-Football crests / ids. Also mirrored into details json so older API
+-- consumers keep receiving homeTeamLogo / awayTeamLogo / leagueLogo.
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS home_logo text NULL;
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS away_logo text NULL;
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS league_logo text NULL;
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS home_team_id bigint NULL;
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS away_team_id bigint NULL;
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS league_id bigint NULL;
+
+-- Settlement audit fields: who settled the pick and why.
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS settled_by text NULL CHECK (settled_by IN ('auto', 'ai', 'admin'));
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS settle_reason text NULL;
+CREATE INDEX IF NOT EXISTS matches_by_kickoff ON matches (kickoff);
+
 CREATE INDEX IF NOT EXISTS matches_by_tier ON matches (tier);
 CREATE INDEX IF NOT EXISTS matches_by_trending ON matches (trending);
 CREATE INDEX IF NOT EXISTS matches_by_match_date ON matches (match_date);
@@ -361,6 +375,21 @@ CREATE TABLE IF NOT EXISTS sync_state (
 
 -- Access rules (same as the other tables: RLS enabled, no policies).
 ALTER TABLE sync_state ENABLE ROW LEVEL SECURITY;
+
+-- ---------------------------------------------------------------------------
+-- team_logos: normalised team/league name -> crest URL. Filled whenever a
+-- logo is learned (fixture sync, manual matches, AI flow, backfill). RLS on
+-- with no policies: the service role is the only access path.
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS team_logos (
+    normalized_name text PRIMARY KEY,
+    logo_url text NOT NULL,
+    learned_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE team_logos ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON team_logos FROM PUBLIC, anon, authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Retention / diagnostics migration (safe to re-run).

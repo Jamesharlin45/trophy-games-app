@@ -27,7 +27,12 @@ import {
     type ApiFootballFixture,
 } from './api-football';
 import type { MatchRow } from './db/types';
-import { evaluatePick } from './evaluate-pick';
+import {
+    createSettlementBudget,
+    decideSettlement,
+    scoresFromRow,
+    settlementUpdates,
+} from './settlement';
 import {
     findUniqueFixtureLink,
     fixtureExternalId,
@@ -104,6 +109,8 @@ export interface SyncResultsResult {
     voided: number;
     /** Results set by grading (won/lost/void). */
     graded: number;
+    /** Picks settled by the DeepSeek fallback (included in `graded`). */
+    aiSettled: number;
     /** Finished rows that could not be graded from their pick text. */
     ungradable: number;
     /** Up to five ungradeable pick texts (no tokens or addresses). */
@@ -125,18 +132,13 @@ function emptyResult(): SyncResultsResult {
         finishedUpdated: 0,
         voided: 0,
         graded: 0,
+        aiSettled: 0,
         ungradable: 0,
         ungradablePicks: [],
         linked: 0,
         noExternalId: 0,
         errors: [],
     };
-}
-
-function pickTextOf(row: MatchRow): string {
-    const ai = row.ai_prediction;
-    if (!ai) return '';
-    return ai.pick ?? ai.suggestedBet ?? ai.prediction ?? '';
 }
 
 function isEmptyResult(result: MatchRow['result']): boolean {
@@ -319,6 +321,10 @@ export async function syncResults(
     const result = emptyResult();
     const dates = resultsSyncDates(new Date());
     result.dates = dates;
+    // One AI budget for the whole run: at most 15 DeepSeek settlements, and a
+    // 401/402 from the provider stops all further AI calls.
+    const aiBudget = createSettlementBudget(15);
+    const settlementOptions = { budget: aiBudget, mode: 'auto' as const };
 
     const fixturesByDate = new Map<string, ApiFootballFixture[]>();
     for (const date of dates) {
@@ -363,7 +369,13 @@ export async function syncResults(
                 const awayScore = fixture.awayScore;
                 const finalHome = fixture.finalHomeScore ?? homeScore;
                 const finalAway = fixture.finalAwayScore ?? awayScore;
-                const market = pickTextOf(stored);
+                const scores = {
+                    home: homeScore ?? finalHome ?? null,
+                    away: awayScore ?? finalAway ?? null,
+                    htHome: fixture.htHomeScore ?? null,
+                    htAway: fixture.htAwayScore ?? null,
+                    stats: scoresFromRow(stored).stats,
+                };
                 const updates: Record<string, unknown> = {
                     status: finishedStatusLabel(status),
                     is_history: true,
@@ -373,36 +385,18 @@ export async function syncResults(
                 }
 
                 if (isEmptyResult(stored.result)) {
-                    const outcome = evaluatePick(
-                        market,
-                        stored.home_team,
-                        stored.away_team,
-                        homeScore ?? finalHome ?? null,
-                        awayScore ?? finalAway ?? null,
-                    );
-                    if (outcome !== null) {
-                        updates.result = outcome === 'won' ? 'win' : outcome === 'lost' ? 'lose' : 'void';
-                        // The history endpoint's excludeVoid filter reads
-                        // details.settlement, so mirror every graded outcome.
-                        updates.details = {
-                            ...(stored.details ?? {}),
-                            settlement: {
-                                outcome,
-                                market: market || null,
-                                homeScore: homeScore ?? null,
-                                awayScore: awayScore ?? null,
-                                finalHomeScore: finalHome ?? null,
-                                finalAwayScore: finalAway ?? null,
-                                status,
-                                settledAt: nowIso(),
-                                source: 'results-sync',
-                            },
-                        };
+                    // Shared pipeline: deterministic grading first, DeepSeek
+                    // only when the market cannot be graded from the score.
+                    const decision = await decideSettlement(stored, scores, settlementOptions);
+                    const settlement = settlementUpdates(stored, decision, scores);
+                    if (settlement) {
+                        Object.assign(updates, settlement);
                         result.graded += 1;
+                        if (decision.source === 'ai') result.aiSettled += 1;
                     } else {
                         result.ungradable += 1;
                         if (result.ungradablePicks.length < 5) {
-                            result.ungradablePicks.push(market || '(no pick text)');
+                            result.ungradablePicks.push(decision.market || '(no pick text)');
                         }
                     }
                 }
@@ -411,24 +405,23 @@ export async function syncResults(
                 result.updated += 1;
                 result.finishedUpdated += 1;
             } else if (VOID_STATUSES.has(status)) {
+                const scores = {
+                    home: null,
+                    away: null,
+                    htHome: fixture.htHomeScore ?? null,
+                    htAway: fixture.htAwayScore ?? null,
+                };
                 const updates: Record<string, unknown> = { status: voidStatusLabel(status) };
                 if (isEmptyResult(stored.result)) {
-                    updates.result = 'void';
-                    updates.is_history = true;
-                    updates.details = {
-                        ...(stored.details ?? {}),
-                        settlement: {
-                            outcome: 'void',
-                            market: pickTextOf(stored) || null,
-                            homeScore: null,
-                            awayScore: null,
-                            status,
-                            reason: voidStatusLabel(status),
-                            settledAt: nowIso(),
-                            source: 'results-sync',
-                        },
-                    };
-                    result.graded += 1;
+                    const decision = await decideSettlement(stored, scores, {
+                        ...settlementOptions,
+                        voidReason: voidStatusLabel(status),
+                    });
+                    const settlement = settlementUpdates(stored, decision, scores);
+                    if (settlement) {
+                        Object.assign(updates, settlement);
+                        result.graded += 1;
+                    }
                 }
                 if (!(await updateRow(db, stored, updates, result.errors))) continue;
                 result.updated += 1;
@@ -437,6 +430,9 @@ export async function syncResults(
         }
     }
 
+    if (aiBudget.stopped) {
+        result.errors.push(aiBudget.stoppedReason || 'AI settlement stopped');
+    }
     await recordResultsSynced(db);
     return result;
 }

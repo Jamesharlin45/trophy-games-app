@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import { TrendingUp, Timer, Zap, CheckCircle2, AlertCircle, Loader2, Search, Filter, Calendar, Crown, DollarSign, Star, RefreshCw, Flame, PlusCircle, Trash2, Pencil, Flag } from 'lucide-react';
+import { TrendingUp, Timer, Zap, CheckCircle2, AlertCircle, Loader2, Search, Filter, Calendar, Crown, DollarSign, Star, RefreshCw, Flame, PlusCircle, Trash2, Pencil, Flag, Sparkles, Download, Shield } from 'lucide-react';
 import { MatchData } from '@trophy-games/shared';
 import { MatchDetailModal } from '@/components/MatchDetailModal';
 import { ManualMatchModal } from '@/components/ManualMatchModal';
@@ -50,6 +50,7 @@ function statusBadge(status?: string): { label: string; className: string; dot?:
 }
 
 type CleanupScope = 'unpublished' | 'published_finished' | 'published_open';
+type CleanupMode = 'on_date' | 'before_date';
 
 interface CleanupSample {
     homeTeam: string;
@@ -58,13 +59,74 @@ interface CleanupSample {
     tier: string | null;
 }
 
+interface CleanupScopeResult {
+    count: number;
+    samples: CleanupSample[];
+}
+
 interface CleanupResponse {
-    before: string;
+    mode: CleanupMode;
+    date: string;
     dryRun: boolean;
     total: number;
     deleted: number;
+    remaining: number;
+    batches: number;
+    childCounts: Record<string, number>;
+    scopes: Record<CleanupScope, CleanupScopeResult>;
+    explanations: {
+        totalOldMatches: number;
+        nullDateMatches: number;
+        protectedTodayFuture: number;
+    };
     error?: string;
-    scopes: Record<CleanupScope, { count: number; samples: CleanupSample[] }>;
+}
+
+interface SettlementFailure {
+    id: string;
+    market: string;
+    reason: string;
+}
+
+interface SettlementResponse {
+    requested?: number;
+    found?: number;
+    settled?: number;
+    skipped?: number;
+    won?: number;
+    lost?: number;
+    void?: number;
+    aiUsed?: number;
+    aiStopped?: string | null;
+    errors?: string[];
+    pending?: SettlementFailure[];
+    error?: string;
+}
+
+/** Crest with a neutral initial fallback when the image is missing or fails. */
+function Crest({ src, name, className }: { src?: string; name: string; className?: string }) {
+    if (!src) {
+        return (
+            <span
+                className={cn(
+                    'inline-flex items-center justify-center rounded-full bg-zinc-200 text-zinc-500 font-bold uppercase dark:bg-zinc-700 dark:text-zinc-300',
+                    className,
+                )}
+                title={name}
+            >
+                {name.slice(0, 2)}
+            </span>
+        );
+    }
+    return (
+        <span
+            role="img"
+            aria-label={`${name} crest`}
+            title={name}
+            className={cn('inline-block bg-contain bg-center bg-no-repeat', className)}
+            style={{ backgroundImage: `url("${src.replace(/"/g, '%22')}")` }}
+        />
+    );
 }
 
 interface SyncResultsResponse {
@@ -108,7 +170,8 @@ export default function MatchesPage() {
     const [resultsMessage, setResultsMessage] = useState<string | null>(null);
 
     // Retention cleanup card: preview first, then a typed DELETE confirmation.
-    const [cleanupBefore, setCleanupBefore] = useState(() => utcDate(3));
+    const [cleanupMode, setCleanupMode] = useState<CleanupMode>('before_date');
+    const [cleanupDate, setCleanupDate] = useState(() => utcDate(1));
     const [cleanupScopes, setCleanupScopes] = useState<Record<CleanupScope, boolean>>({
         unpublished: true,
         published_finished: false,
@@ -118,6 +181,16 @@ export default function MatchesPage() {
     const [cleanupResult, setCleanupResult] = useState<CleanupResponse | null>(null);
     const [cleanupError, setCleanupError] = useState<string | null>(null);
     const [cleaning, setCleaning] = useState(false);
+    const [cleanupProgress, setCleanupProgress] = useState<string | null>(null);
+
+    // Bulk selection ("Delete selected") and per-match settlement.
+    const [selectedIds, setSelectedIds] = useState<string[]>([]);
+    const [deletingSelected, setDeletingSelected] = useState(false);
+    const [settlingId, setSettlingId] = useState<string | null>(null);
+    const [settlingBulk, setSettlingBulk] = useState(false);
+    const [settleMessage, setSettleMessage] = useState<string | null>(null);
+    const [fixingLogos, setFixingLogos] = useState(false);
+    const [logoMessage, setLogoMessage] = useState<string | null>(null);
 
     // Manual result entry (auto-graded from the score where possible).
     const [resultTarget, setResultTarget] = useState<MatchData | null>(null);
@@ -349,16 +422,31 @@ export default function MatchesPage() {
     const selectedCleanupScopes = (Object.keys(cleanupScopes) as CleanupScope[])
         .filter(scope => cleanupScopes[scope]);
 
+    const applyCleanupPreset = () => {
+        setCleanupMode('before_date');
+        setCleanupDate(utcDate(1));
+        setCleanupScopes({ unpublished: true, published_finished: true, published_open: false });
+        setCleanupPreview(null);
+        setCleanupResult(null);
+        setCleanupError(null);
+    };
+
     const previewCleanup = async () => {
         setCleaning(true);
         setCleanupError(null);
         setCleanupResult(null);
         setCleanupPreview(null);
+        setCleanupProgress(null);
         try {
             const res = await fetch('/api/admin/matches/cleanup', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ before: cleanupBefore, scopes: selectedCleanupScopes, dryRun: true }),
+                body: JSON.stringify({
+                    mode: cleanupMode,
+                    date: cleanupDate,
+                    scopes: selectedCleanupScopes,
+                    dryRun: true,
+                }),
             });
             const data = (await res.json()) as CleanupResponse;
             if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
@@ -370,6 +458,36 @@ export default function MatchesPage() {
         }
     };
 
+    const downloadCleanupBackup = async () => {
+        setCleanupError(null);
+        try {
+            const res = await fetch('/api/admin/matches/cleanup', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    mode: cleanupMode,
+                    date: cleanupDate,
+                    scopes: selectedCleanupScopes,
+                    dryRun: true,
+                    csv: true,
+                }),
+            });
+            if (!res.ok) {
+                const data = (await res.json()) as { error?: string };
+                throw new Error(data.error || `HTTP ${res.status}`);
+            }
+            const blob = await res.blob();
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            anchor.href = url;
+            anchor.download = `matches-backup-${cleanupMode}-${cleanupDate}.csv`;
+            anchor.click();
+            URL.revokeObjectURL(url);
+        } catch (err) {
+            setCleanupError(err instanceof Error ? err.message : 'Backup failed');
+        }
+    };
+
     const runCleanup = async () => {
         if (!cleanupPreview || cleanupPreview.total === 0) return;
         const confirmation = window.prompt(`Type DELETE to permanently remove ${cleanupPreview.total} match(es):`);
@@ -377,28 +495,165 @@ export default function MatchesPage() {
         setCleaning(true);
         setCleanupError(null);
         setCleanupResult(null);
+        let expected = cleanupPreview.total;
+        let deleted = 0;
+        let batches = 0;
+        const childCounts: Record<string, number> = {};
         try {
-            const res = await fetch('/api/admin/matches/cleanup', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    before: cleanupBefore,
-                    scopes: selectedCleanupScopes,
-                    dryRun: false,
-                    confirm: 'DELETE',
-                    expectedCount: cleanupPreview.total,
-                }),
-            });
-            const data = (await res.json()) as CleanupResponse;
-            if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
-            setCleanupResult(data);
+            for (let guard = 0; guard < 100; guard += 1) {
+                setCleanupProgress(`Deleted ${deleted} of ${cleanupPreview.total}…`);
+                const res = await fetch('/api/admin/matches/cleanup', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        mode: cleanupMode,
+                        date: cleanupDate,
+                        scopes: selectedCleanupScopes,
+                        dryRun: false,
+                        confirm: 'DELETE',
+                        expectedCount: expected,
+                        limit: 300,
+                    }),
+                });
+                const data = (await res.json()) as CleanupResponse;
+                if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+                deleted += data.deleted;
+                batches += 1;
+                for (const [table, count] of Object.entries(data.childCounts)) {
+                    childCounts[table] = (childCounts[table] ?? 0) + count;
+                }
+                setCleanupResult({ ...data, deleted, batches, childCounts });
+                if (data.remaining === 0) break;
+                if (data.deleted === 0) {
+                    throw new Error(`${data.remaining} match(es) are still eligible but nothing was deleted. Check server logs.`);
+                }
+                expected = data.remaining;
+            }
             setCleanupPreview(null);
+            setSelectedIds([]);
             await fetchMatches();
             await fetchUnpublishedFixtures();
         } catch (err) {
             setCleanupError(err instanceof Error ? err.message : 'Cleanup failed');
         } finally {
             setCleaning(false);
+            setCleanupProgress(null);
+        }
+    };
+
+    const toggleSelected = (matchId: string) => {
+        setSelectedIds(prev => prev.includes(matchId)
+            ? prev.filter(id => id !== matchId)
+            : [...prev, matchId]);
+    };
+
+    const deleteSelected = async () => {
+        if (selectedIds.length === 0) return;
+        if (!confirm(`Permanently delete ${selectedIds.length} selected match(es)?`)) return;
+        setDeletingSelected(true);
+        setErrorMsg(null);
+        try {
+            const res = await fetch('/api/admin/matches/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    ids: selectedIds,
+                    confirm: 'DELETE',
+                    expectedCount: selectedIds.length,
+                }),
+            });
+            const data = (await res.json()) as { error?: string; deleted?: number; remaining?: number };
+            if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+            setSelectedIds([]);
+            await fetchMatches();
+            await fetchUnpublishedFixtures();
+        } catch (err) {
+            setErrorMsg(err instanceof Error ? err.message : 'Delete failed');
+        } finally {
+            setDeletingSelected(false);
+        }
+    };
+
+    const settleMatches = async (ids: string[], mode: 'auto' | 'ai') => {
+        if (ids.length === 0) return;
+        setSettlingId(ids[0]);
+        setSettleMessage(null);
+        setErrorMsg(null);
+        try {
+            const res = await fetch('/api/admin/matches/settle', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ids, mode }),
+            });
+            const data = (await res.json()) as SettlementResponse;
+            if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+            const pending = data.pending?.length
+                ? ` Pending: ${data.pending.map(item => `${item.id} — ${item.reason}`).join('; ')}`
+                : '';
+            setSettleMessage(
+                `Settled ${data.settled ?? 0} (won ${data.won ?? 0}, lost ${data.lost ?? 0}, void ${data.void ?? 0})${data.aiStopped ? ` — AI stopped: ${data.aiStopped}` : ''}.${pending}`,
+            );
+            await fetchMatches();
+        } catch (err) {
+            setErrorMsg(err instanceof Error ? err.message : 'Settlement failed');
+        } finally {
+            setSettlingId(null);
+        }
+    };
+
+    const settleAllPending = async () => {
+        setSettlingBulk(true);
+        setSettleMessage(null);
+        setErrorMsg(null);
+        try {
+            const res = await fetch('/api/admin/matches/settle', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pending: true, mode: 'auto' }),
+            });
+            const data = (await res.json()) as SettlementResponse;
+            if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+            const pending = data.pending?.length
+                ? ` Unsettled: ${data.pending.map(item => `${item.market} — ${item.reason}`).join('; ')}`
+                : '';
+            setSettleMessage(
+                `Settle all pending — found ${data.found ?? 0}, settled ${data.settled ?? 0}, skipped ${data.skipped ?? 0} (won ${data.won ?? 0}, lost ${data.lost ?? 0}, void ${data.void ?? 0}, AI ${data.aiUsed ?? 0})${data.aiStopped ? ` — AI stopped: ${data.aiStopped}` : ''}.${pending}`,
+            );
+            await fetchMatches();
+        } catch (err) {
+            setErrorMsg(err instanceof Error ? err.message : 'Bulk settlement failed');
+        } finally {
+            setSettlingBulk(false);
+        }
+    };
+
+    const fixMissingLogos = async () => {
+        setFixingLogos(true);
+        setLogoMessage(null);
+        setErrorMsg(null);
+        try {
+            const res = await fetch('/api/admin/matches/logos', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ days: 60 }),
+            });
+            const data = (await res.json()) as {
+                error?: string;
+                scanned?: number;
+                updated?: number;
+                stillMissing?: number;
+                names?: string[];
+            };
+            if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+            setLogoMessage(
+                `Logos — scanned ${data.scanned ?? 0}, fixed ${data.updated ?? 0}, still missing ${data.stillMissing ?? 0}${data.names?.length ? ` (${data.names.join(', ')})` : ''}`,
+            );
+            await fetchMatches();
+            await fetchUnpublishedFixtures();
+        } catch (err) {
+            setErrorMsg(err instanceof Error ? err.message : 'Logo backfill failed');
+        } finally {
+            setFixingLogos(false);
         }
     };
 
@@ -506,6 +761,14 @@ export default function MatchesPage() {
             >
                 {/* Status banner */}
                 <div className={cn("flex items-center gap-2 px-4 py-1.5 text-[10px] font-bold uppercase tracking-widest", sb.className)}>
+                    <input
+                        type="checkbox"
+                        checked={selectedIds.includes(match.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleSelected(match.id)}
+                        className="h-3.5 w-3.5 rounded border-white/60 text-blue-600"
+                        aria-label={`Select ${match.homeTeam} vs ${match.awayTeam}`}
+                    />
                     {sb.dot && <span className="h-1.5 w-1.5 rounded-full bg-white animate-pulse" />}
                     <Timer size={12} />
                     {sb.label}
@@ -519,7 +782,10 @@ export default function MatchesPage() {
                     {/* Match Info */}
                     <div className="p-6 md:w-1/3 space-y-4">
                         <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-500">
-                            <span>{match.league}</span>
+                            <span className="flex items-center gap-1.5 min-w-0">
+                                <Crest src={match.leagueLogo} name={match.league} className="h-4 w-4 shrink-0 rounded-sm" />
+                                <span className="truncate">{match.league}</span>
+                            </span>
                             <div className="flex items-center gap-2">
                                 <span className={cn(
                                     "px-2 py-0.5 rounded text-[10px] font-bold uppercase",
@@ -557,32 +823,69 @@ export default function MatchesPage() {
                                     <CheckCircle2 size={11} />
                                     Result
                                 </button>
-                                {match.id.startsWith('manual-') && (
-                                    <button
-                                        onClick={(e) => {
-                                            e.stopPropagation();
-                                            handleDeleteMatch(match.id);
-                                        }}
-                                        disabled={deletingId === match.id}
-                                        title="Delete manual match"
-                                        className="p-1 rounded hover:bg-red-100 dark:hover:bg-red-950/40 text-zinc-400 hover:text-red-500 transition-colors"
-                                    >
-                                        <Trash2 size={13} />
-                                    </button>
-                                )}
+                                <button
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        void settleMatches([match.id], 'auto');
+                                    }}
+                                    disabled={settlingId === match.id}
+                                    title="Settle with the auto-grader"
+                                    className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider text-zinc-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors"
+                                >
+                                    <CheckCircle2 size={11} />
+                                    Auto
+                                </button>
+                                <button
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        void settleMatches([match.id], 'ai');
+                                    }}
+                                    disabled={settlingId === match.id}
+                                    title="Settle with AI"
+                                    className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider text-zinc-400 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-950/40 transition-colors"
+                                >
+                                    <Sparkles size={11} />
+                                    AI
+                                </button>
+                                <button
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleDeleteMatch(match.id);
+                                    }}
+                                    disabled={deletingId === match.id}
+                                    title="Delete match"
+                                    className="p-1 rounded hover:bg-red-100 dark:hover:bg-red-950/40 text-zinc-400 hover:text-red-500 transition-colors"
+                                >
+                                    <Trash2 size={13} />
+                                </button>
                             </div>
                         </div>
 
                         <div className="space-y-3">
-                            <div className="flex items-center justify-between">
-                                <span className="text-lg font-bold text-zinc-900 dark:text-zinc-50">{match.homeTeam}</span>
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="flex items-center gap-2 min-w-0">
+                                    <Crest src={match.homeTeamLogo} name={match.homeTeam} className="h-6 w-6 shrink-0" />
+                                    <span className="text-lg font-bold text-zinc-900 dark:text-zinc-50 truncate">{match.homeTeam}</span>
+                                </span>
                                 <span className="text-sm font-mono text-zinc-400">{match.odds?.home || '-'}</span>
                             </div>
-                            <div className="flex items-center justify-between">
-                                <span className="text-lg font-bold text-zinc-900 dark:text-zinc-50">{match.awayTeam}</span>
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="flex items-center gap-2 min-w-0">
+                                    <Crest src={match.awayTeamLogo} name={match.awayTeam} className="h-6 w-6 shrink-0" />
+                                    <span className="text-lg font-bold text-zinc-900 dark:text-zinc-50 truncate">{match.awayTeam}</span>
+                                </span>
                                 <span className="text-sm font-mono text-zinc-400">{match.odds?.away || '-'}</span>
                             </div>
                         </div>
+
+                        {(match.settledBy || match.settleReason) && (
+                            <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-[11px] text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-400">
+                                <span className="font-semibold uppercase tracking-wide">
+                                    Settled by {match.settledBy ?? 'unknown'}
+                                </span>
+                                {match.settleReason && <span> · {match.settleReason}</span>}
+                            </div>
+                        )}
 
                         {/* Match Type Buttons — only for matches that can still be tipped */}
                         {finished ? (
@@ -750,6 +1053,22 @@ export default function MatchesPage() {
                         <RefreshCw size={16} className={syncingResults ? 'animate-spin' : undefined} />
                         {syncingResults ? 'Syncing...' : 'Refresh results'}
                     </button>
+                    <button
+                        onClick={() => void settleAllPending()}
+                        disabled={settlingBulk}
+                        className="flex items-center justify-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl transition-colors text-sm shadow-sm disabled:opacity-50"
+                    >
+                        <Sparkles size={16} className={settlingBulk ? 'animate-spin' : undefined} />
+                        {settlingBulk ? 'Settling…' : 'Settle all pending'}
+                    </button>
+                    <button
+                        onClick={() => void fixMissingLogos()}
+                        disabled={fixingLogos}
+                        className="flex items-center justify-center gap-1.5 px-4 py-2 bg-zinc-200 hover:bg-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 font-bold rounded-xl transition-colors text-sm disabled:opacity-50"
+                    >
+                        <Shield size={16} className={fixingLogos ? 'animate-pulse' : undefined} />
+                        {fixingLogos ? 'Fixing logos…' : 'Fix missing logos'}
+                    </button>
                     <div className="flex gap-2 items-center">
                         <button
                             onClick={() => setIsManualModalOpen(true)}
@@ -792,32 +1111,67 @@ export default function MatchesPage() {
                 </div>
             )}
 
+            {settleMessage && (
+                <div className="rounded-xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/20 px-4 py-3 text-sm text-indigo-700 dark:text-indigo-300">
+                    {settleMessage}
+                </div>
+            )}
+            {logoMessage && (
+                <div className="rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300">
+                    {logoMessage}
+                </div>
+            )}
+
             {/* Old-match retention / cleanup */}
             <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 p-4 md:p-5 shadow-sm space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                     <div>
                         <h2 className="text-sm font-bold uppercase tracking-wider text-zinc-900 dark:text-zinc-50">Clean up old matches</h2>
                         <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                            Preview first, then type DELETE to confirm. Rows with no match date and no kickoff are skipped.
+                            The chosen date must be earlier than today (UTC). Preview first, download a CSV backup, then type DELETE.
                         </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                        <select
+                            value={cleanupMode}
+                            onChange={(e) => {
+                                setCleanupMode(e.target.value as CleanupMode);
+                                setCleanupPreview(null);
+                            }}
+                            className="px-3 py-2 rounded-lg border border-zinc-200 bg-zinc-50 text-sm dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-100"
+                        >
+                            <option value="before_date">Before this date</option>
+                            <option value="on_date">On this date</option>
+                        </select>
                         <input
                             type="date"
-                            value={cleanupBefore}
-                            max={utcDate(0)}
+                            value={cleanupDate}
+                            max={utcDate(1)}
                             onChange={(e) => {
-                                setCleanupBefore(e.target.value);
+                                setCleanupDate(e.target.value);
                                 setCleanupPreview(null);
                             }}
                             className="px-3 py-2 rounded-lg border border-zinc-200 bg-zinc-50 text-sm dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-100"
                         />
                         <button
+                            onClick={applyCleanupPreset}
+                            className="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold"
+                        >
+                            Finished matches before today
+                        </button>
+                        <button
                             onClick={() => void previewCleanup()}
-                            disabled={cleaning || !cleanupBefore}
+                            disabled={cleaning || !cleanupDate || selectedCleanupScopes.length === 0}
                             className="px-3 py-2 rounded-lg bg-zinc-200 hover:bg-zinc-300 text-zinc-800 text-xs font-bold dark:bg-zinc-700 dark:text-zinc-100 disabled:opacity-50"
                         >
                             {cleaning ? 'Working…' : 'Preview'}
+                        </button>
+                        <button
+                            onClick={() => void downloadCleanupBackup()}
+                            disabled={cleaning || selectedCleanupScopes.length === 0}
+                            className="flex items-center gap-1 px-3 py-2 rounded-lg bg-zinc-200 hover:bg-zinc-300 text-zinc-800 text-xs font-bold dark:bg-zinc-700 dark:text-zinc-100 disabled:opacity-50"
+                        >
+                            <Download size={13} /> CSV backup
                         </button>
                         <button
                             onClick={() => void runCleanup()}
@@ -829,11 +1183,17 @@ export default function MatchesPage() {
                     </div>
                 </div>
 
+                {cleanupMode === 'before_date' && (cleanupScopes.published_finished || cleanupScopes.published_open) && (
+                    <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-400">
+                        Warning: deleting published tips also removes their analysis history and strike-rate records. This cannot be undone.
+                    </p>
+                )}
+
                 <div className="grid gap-2 sm:grid-cols-3">
                     {([
                         ['unpublished', 'Unpublished fixtures', false],
                         ['published_finished', 'Published — finished', true],
-                        ['published_open', 'Published — open', true],
+                        ['published_open', 'Published — open (not settled)', true],
                     ] as const).map(([scope, label, warning]) => (
                         <label key={scope} className="flex items-start gap-2 text-xs text-zinc-700 dark:text-zinc-300">
                             <input
@@ -858,10 +1218,11 @@ export default function MatchesPage() {
                 </div>
 
                 {cleanupError && <p className="text-xs text-red-600 dark:text-red-400">{cleanupError}</p>}
+                {cleanupProgress && <p className="text-xs text-zinc-500">{cleanupProgress}</p>}
                 {cleanupPreview && (
                     <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/60 p-3 space-y-2 text-xs">
                         <p className="font-bold text-zinc-800 dark:text-zinc-100">
-                            Preview — {cleanupPreview.total} match(es) older than {cleanupPreview.before}
+                            Preview — {cleanupPreview.total} match(es) {cleanupPreview.mode === 'on_date' ? 'on' : 'before'} {cleanupPreview.date}
                         </p>
                         {(Object.keys(cleanupScopes) as CleanupScope[])
                             .filter(scope => cleanupScopes[scope])
@@ -877,12 +1238,31 @@ export default function MatchesPage() {
                                     ))}
                                 </div>
                             ))}
+                        {cleanupPreview.total === 0 && (
+                            <div className="space-y-1 text-zinc-500 dark:text-zinc-400">
+                                <p className="font-semibold">Nothing matches these settings.</p>
+                                <p>Old matches with a usable date: {cleanupPreview.explanations.totalOldMatches}.</p>
+                                <p>Matches with neither match date nor kickoff (never deleted): {cleanupPreview.explanations.nullDateMatches}.</p>
+                                <p>Protected matches dated today or in the future: {cleanupPreview.explanations.protectedTodayFuture}.</p>
+                                <p>Try another date, enable more scopes, or choose &ldquo;Before this date&rdquo;.</p>
+                            </div>
+                        )}
                     </div>
                 )}
                 {cleanupResult && (
-                    <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                        Deleted {cleanupResult.deleted} match(es) in {cleanupResult.deleted > 0 ? 'batches' : 'no batches'}.
-                    </p>
+                    <div className="rounded-xl bg-emerald-50 dark:bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300 space-y-1">
+                        <p className="font-semibold">
+                            Deleted {cleanupResult.deleted} match(es) in {cleanupResult.batches} batch(es). Remaining: {cleanupResult.remaining}.
+                        </p>
+                        {Object.entries(cleanupResult.childCounts).map(([table, count]) => (
+                            <p key={table}>{table}: {count} child row(s)</p>
+                        ))}
+                        {cleanupResult.remaining > 0 && (
+                            <p className="text-amber-700 dark:text-amber-400">
+                                Rows are still eligible — run Delete again to finish the next batch.
+                            </p>
+                        )}
+                    </div>
                 )}
             </section>
 
@@ -986,6 +1366,41 @@ export default function MatchesPage() {
                 </div>
             </div>
 
+            {selectedIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm dark:border-blue-500/30 dark:bg-blue-500/10">
+                    <span className="font-semibold text-blue-800 dark:text-blue-300">
+                        {selectedIds.length} selected
+                    </span>
+                    <button
+                        onClick={() => void deleteSelected()}
+                        disabled={deletingSelected}
+                        className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                    >
+                        {deletingSelected ? 'Deleting…' : 'Delete selected'}
+                    </button>
+                    <button
+                        onClick={() => void settleMatches(selectedIds, 'auto')}
+                        disabled={settlingId !== null}
+                        className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                        Settle selected (Auto)
+                    </button>
+                    <button
+                        onClick={() => void settleMatches(selectedIds, 'ai')}
+                        disabled={settlingId !== null}
+                        className="rounded-lg bg-purple-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-purple-700 disabled:opacity-50"
+                    >
+                        Settle selected (AI)
+                    </button>
+                    <button
+                        onClick={() => setSelectedIds([])}
+                        className="text-xs font-semibold text-blue-700 hover:underline dark:text-blue-300"
+                    >
+                        Clear
+                    </button>
+                </div>
+            )}
+
             {/* Fetched fixtures (not published) — stored af-* rows that are
                 still tier 'unassigned' (the set the mobile app excludes). */}
             <section className="space-y-4">
@@ -1020,8 +1435,17 @@ export default function MatchesPage() {
                             <div key={m.id} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 p-4 space-y-3">
                                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                     <div className="space-y-0.5">
-                                        <div className="text-sm font-bold text-zinc-900 dark:text-zinc-50">{m.homeTeam} vs {m.awayTeam}</div>
-                                        <div className="text-xs text-zinc-400">{m.league}</div>
+                                        <div className="flex items-center gap-2 text-sm font-bold text-zinc-900 dark:text-zinc-50">
+                                            <Crest src={m.homeTeamLogo} name={m.homeTeam} className="h-5 w-5" />
+                                            <span>{m.homeTeam}</span>
+                                            <span className="text-zinc-400 font-normal">vs</span>
+                                            <Crest src={m.awayTeamLogo} name={m.awayTeam} className="h-5 w-5" />
+                                            <span>{m.awayTeam}</span>
+                                        </div>
+                                        <div className="flex items-center gap-1.5 text-xs text-zinc-400">
+                                            <Crest src={m.leagueLogo} name={m.league} className="h-3.5 w-3.5 rounded-sm" />
+                                            <span>{m.league}</span>
+                                        </div>
                                         <div className="text-xs text-zinc-400">
                                             {new Date(m.timestamp).toLocaleString([], { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
                                         </div>

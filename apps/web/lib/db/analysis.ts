@@ -4,8 +4,17 @@ import { fetchFixturePrediction, type ApiFixturePrediction } from '../api-footba
 import { hasResult } from '../match-utils';
 import { syncFixtures } from '../sync-fixtures';
 import { createAlert } from './alerts';
+import { logoColumnUpdates, resolveLogosForMatch } from './logos';
 import { getById } from './matches';
 import type { AiPrediction, DbMatch, MatchRow, MatchTier } from './types';
+import {
+    formatPickLabel,
+    marketMenuText,
+    parseStructuredPick,
+    pickKeyOf,
+    selectDiverse,
+    type PickMarket,
+} from '../pick-market';
 
 // --- DeepSeek config (ports packages/backend/convex/analysis.ts) ---
 
@@ -86,47 +95,50 @@ function isStatusStarted(status: string): boolean {
     return !NOT_STARTED_STATUSES.includes(status.trim().toUpperCase());
 }
 
-/** Allowed markets for picks: every market the final score can grade. */
-const ALLOWED_MARKETS = [
-    'Home Win',
-    'Away Win',
-    'Draw',
-    'Double Chance 1X',
-    'Double Chance X2',
-    'Over 2.5 Goals',
-    'Under 2.5 Goals',
-    'Both Teams To Score',
-];
+const SYSTEM_PROMPT_API_ANALYST = `You are an elite football betting analyst with 15+ years of experience. You are given a shortlist of football fixtures with API-Football predicted percents, advice, form and any stored odds.
 
-const SYSTEM_PROMPT_API_ANALYST = `You are an elite football betting analyst with 15+ years of experience. You are given a shortlist of football fixtures with API-Football predicted percents, advice and form.
+For every recommended fixture, evaluate several markets before choosing the single best pick:
+- 1X2, double chance, draw no bet, goal totals at 1.5, 2.5 and 3.5, both teams to score, first-half goals, first-half result, team totals, win to nil and Asian handicap.
+- Use form, head to head, injuries, lineups, standings, scoring and conceding rates, and the available odds.
+- Choose the market with the best supported probability and risk, not the favourite by default.
+- Avoid 1X2 unless the evidence for a clear winner is strong; prefer markets with enough odds value.
+- Lower the confidence when information is missing. Do not invent data.
 
-For each recommended fixture provide:
+Allowed markets and selections (ONLY these): ${marketMenuText()}.
+Only markets the grading engine can settle from the final score are allowed. Do not use corners, cards or any other market.
+
+Return each pick as JSON with:
 1. fixtureId (exact id from input)
 2. homeTeam, awayTeam, league, time
-3. suggestedBet: one of the allowed markets only (Home Win, Away Win, Draw, Double Chance 1X, Double Chance X2, Over 2.5 Goals, Under 2.5 Goals, Both Teams To Score)
-4. confidence: 1-100 (data-driven, not arbitrary)
-5. reasoning: 2-4 short analytical points as an array of strings
-6. keyStats: 2-3 supporting statistics as an array of strings
-7. riskLevel: "low", "medium", or "high"
+3. market (one of the allowed markets)
+4. selection (one of the selections allowed for that market)
+5. line (number for goal totals/team totals/Asian handicap, otherwise null)
+6. pick (short human text, e.g. "Over 2.5 Goals")
+7. suggestedBet (same as pick)
+8. confidence: 1-100 (data-driven, not arbitrary)
+9. reasoning: 3-5 short analytical points as an array of strings
+10. keyStats: 2-3 supporting statistics as an array of strings
+11. riskLevel: "low", "medium" or "high"
 
-Rules:
-- Only suggest markets that can be graded from the final score.
-- Do not invent data; base everything on the provided input.
-- If you cannot support a pick, do not include it.
-- Return ONLY valid JSON: { "picks": [...] }`;
+Return ONLY valid JSON: { "picks": [...] }`;
 
-const SYSTEM_PROMPT_API_VERIFIER = `You are a senior betting verification analyst. Your job is to double-check recommendations and remove any that lack sufficient evidence or have inflated confidence scores. Be conservative.
+const SYSTEM_PROMPT_API_VERIFIER = `You are a senior betting verification analyst. Double-check each recommendation against the supplied evidence and be conservative.
+
+Re-check the chosen market and selection. You may replace a pick with a safer market when the evidence does not support the original one. Every returned pick must use the same structure as the analyst, with a market/selection/line combination from the allowed list and 3-5 short reasoning points.
 
 Remove picks where:
-- Confidence doesn't match the reasoning quality or the input data
+- Confidence does not match the reasoning quality or the input data
 - The market is not gradeable from the final score
-- Key stats don't support the recommendation
+- Key stats do not support the recommendation
+- The market and selection are not an allowed combination
+
+Allowed markets and selections: ${marketMenuText()}.
 
 Return ONLY valid JSON:
 {
   "verified": true/false,
-  "adjustedRecommendations": [{ fixtureId, homeTeam, awayTeam, league, time, suggestedBet, confidence, reasoning, keyStats, riskLevel }],
-  "removedMatches": [{ fixtureId, reason }],
+  "adjustedRecommendations": [{ "fixtureId": "id", "homeTeam": "...", "awayTeam": "...", "league": "...", "time": "...", "market": "total_goals", "selection": "over", "line": 2.5, "pick": "Over 2.5 Goals", "suggestedBet": "Over 2.5 Goals", "confidence": 78, "reasoning": ["..."], "keyStats": ["..."], "riskLevel": "medium" }],
+  "removedMatches": [{ "fixtureId": "id", "reason": "why removed" }],
   "verificationNotes": ["..."]
 }`;
 
@@ -135,10 +147,20 @@ Return ONLY valid JSON:
 export type AnalysisType = 'daily' | 'weekly';
 export type AnalysisStatus = 'pending' | 'verified' | 'approved' | 'rejected';
 
+/** Structured fields shared by proposals, recommendations and the approve
+ * report. Old rows may omit them and still display/settle from free text. */
+export interface StructuredPickFields {
+    market?: PickMarket;
+    selection?: string;
+    line?: number | null;
+    /** Market plus the one-line reason the ranker kept this pick. */
+    pickReason?: string;
+}
+
 /** Per-match proposal produced by a Run Analysis (web search analyst +
  * verifier). Stored in analysis_results.proposals while the run is in
  * progress; matches.ai_prediction is written only by the Approve step. */
-export interface StoredProposal {
+export interface StoredProposal extends StructuredPickFields {
     matchId: string;
     pick: string;
     confidence: number;
@@ -151,9 +173,14 @@ export interface StoredProposal {
     league: string;
     timestamp: string;
     oddsScore: number;
+    /** Marker for a match where the analyst returned no gradeable pick.
+     * Such entries are stored so the match is not retried forever, and are
+     * filtered out before ranking/approval. */
+    noPick?: boolean;
+    noPickReason?: string;
 }
 
-export interface Recommendation {
+export interface Recommendation extends StructuredPickFields {
     matchId: string;
     homeTeam?: string;
     awayTeam?: string;
@@ -184,6 +211,10 @@ export interface PublishReportEntry {
     tier: PublishTier;
     status: 'published' | 'skipped' | 'failed';
     reason?: string;
+    /** Market written for this match (absent for legacy recommendations). */
+    market?: string;
+    selection?: string;
+    line?: number | null;
 }
 
 export interface AnalysisResult {
@@ -309,6 +340,7 @@ async function getAnalysisResultById(
 function predictionFieldsEqual(previous: Partial<AiPrediction>, next: AiPrediction): boolean {
     const keys: (keyof AiPrediction)[] = [
         'prediction', 'confidence', 'reasoning', 'suggestedBet', 'risk', 'sources', 'pick',
+        'market', 'selection', 'line',
     ];
     return keys.every((key) => JSON.stringify(previous[key]) === JSON.stringify(next[key]));
 }
@@ -329,8 +361,20 @@ export async function publishRecommendation(
     type: PublishTier,
     options: PublishOptions,
 ): Promise<PublishReportEntry> {
-    const base = { matchId: rec.matchId, tier: type };
     const existing = await getById(db, rec.matchId);
+    const previousPrediction: Partial<AiPrediction> = existing?.aiPrediction ?? {};
+    // Report the pick that will actually be stored: a legacy recommendation
+    // may omit structured fields while the row already carries them.
+    const reportMarket = rec.market ?? previousPrediction.market;
+    const reportSelection = rec.selection ?? previousPrediction.selection;
+    const reportLine = rec.line !== undefined ? rec.line : previousPrediction.line;
+    const base = {
+        matchId: rec.matchId,
+        tier: type,
+        ...(reportMarket ? { market: reportMarket } : {}),
+        ...(reportSelection ? { selection: reportSelection } : {}),
+        ...(reportLine !== undefined ? { line: reportLine } : {}),
+    };
     if (!existing) {
         return { ...base, status: 'failed', reason: 'match not found' };
     }
@@ -349,7 +393,7 @@ export async function publishRecommendation(
         return { ...base, status: 'skipped', reason: 'match already has a result' };
     }
 
-    const previous: Partial<AiPrediction> = existing.aiPrediction ?? {};
+    const previous: Partial<AiPrediction> = previousPrediction;
     // Merge into the existing aiPrediction so partial updates never erase
     // fields that were not supplied by this recommendation.
     const merged: AiPrediction = {
@@ -361,6 +405,11 @@ export async function publishRecommendation(
         ...(rec.risk ? { risk: rec.risk } : {}),
         ...(rec.sources && rec.sources.length > 0 ? { sources: rec.sources.slice(0, 3) } : {}),
         ...(rec.pick ? { pick: rec.pick } : {}),
+        // Structured fields are merged, never defaulted: an old recommendation
+        // without a market must not erase a stored structured pick.
+        ...(rec.market ? { market: rec.market } : {}),
+        ...(rec.selection ? { selection: rec.selection } : {}),
+        ...(rec.line !== undefined ? { line: rec.line } : {}),
         generatedAt: previous.generatedAt ?? options.now,
     };
     const unchanged = predictionFieldsEqual(previous, merged);
@@ -372,9 +421,34 @@ export async function publishRecommendation(
         generatedAt: unchanged && previous.generatedAt ? previous.generatedAt : options.now,
     };
 
+    // Every published pick must carry crests: fill any gap from stored
+    // fixtures / the name cache before the row is published.
+    let logoUpdates: Record<string, unknown> = {};
+    if (!existing.homeTeamLogo || !existing.awayTeamLogo || !existing.leagueLogo) {
+        const { data: rawData } = await db.from('matches').select('*').eq('id', existing._id).limit(1);
+        const raw = (rawData ?? [])[0];
+        if (raw) {
+            const row = raw as MatchRow;
+            const resolved = await resolveLogosForMatch(db, {
+                homeTeam: row.home_team,
+                awayTeam: row.away_team,
+                league: row.league,
+                date: row.match_date ?? (row.kickoff ? row.kickoff.slice(0, 10) : ''),
+                fixtureId: Number(/^(?:af|fixture)-(\d+)$/.exec(row.external_id ?? '')?.[1] ?? 0) || null,
+                homeLogo: row.home_logo ?? '',
+                awayLogo: row.away_logo ?? '',
+                leagueLogo: row.league_logo ?? '',
+                homeTeamId: row.home_team_id ?? null,
+                awayTeamId: row.away_team_id ?? null,
+                leagueId: row.league_id ?? null,
+            });
+            logoUpdates = logoColumnUpdates(resolved.values, row.details);
+        }
+    }
+
     const { error, count } = await db
         .from('matches')
-        .update({ tier: type, ai_prediction: aiPrediction }, { count: 'exact' })
+        .update({ tier: type, ai_prediction: aiPrediction, ...logoUpdates }, { count: 'exact' })
         .eq('id', existing._id);
     if (error || count !== 1) {
         return {
@@ -601,11 +675,6 @@ function stringArray(value: unknown): string[] {
         .filter((v) => v !== '');
 }
 
-function normalizedConfidence(value: unknown): number | undefined {
-    if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
-    return Math.min(100, Math.max(0, Math.round(value)));
-}
-
 /** Pick as produced by the DeepSeek analyst (or verifier-adjusted output). */
 interface BatchedPick {
     fixtureId: string;
@@ -614,10 +683,16 @@ interface BatchedPick {
     league: string;
     time: string;
     suggestedBet: string;
+    market: PickMarket;
+    selection: string;
+    line: number | null;
+    pickReason: string;
     confidence: number;
     reasoning: string[];
     keyStats: string[];
     riskLevel: 'low' | 'medium' | 'high';
+    /** Highest stored decimal odd for the fixture (ranking tie-break). */
+    oddsScore: number;
 }
 
 /** Pick after the confidence floor and tier ranking. */
@@ -633,21 +708,30 @@ function parsePicks(value: unknown): BatchedPick[] {
     for (const entry of value) {
         if (!isRecord(entry)) continue;
         const fixtureId = trimmed(entry.fixtureId) || (typeof entry.fixtureId === 'number' ? String(entry.fixtureId) : '');
-        const suggestedBet = trimmed(entry.suggestedBet);
-        const confidence = normalizedConfidence(entry.confidence);
-        if (fixtureId === '' || suggestedBet === '' || confidence === undefined) continue;
-        const riskLevel = entry.riskLevel;
+        if (fixtureId === '') continue;
+        // Structured validation is the only way a pick becomes publishable.
+        // Invalid or legacy "Home Win"-only output is dropped rather than
+        // defaulted.
+        const parsed = parseStructuredPick(entry);
+        if (parsed.status !== 'valid') continue;
+        const market = parsed.pick.market;
+        const selection = parsed.pick.selection;
         picks.push({
             fixtureId,
             homeTeam: trimmed(entry.homeTeam),
             awayTeam: trimmed(entry.awayTeam),
             league: trimmed(entry.league),
             time: trimmed(entry.time),
-            suggestedBet,
-            confidence,
-            reasoning: stringArray(entry.reasoning),
+            suggestedBet: trimmed(entry.suggestedBet) || parsed.pick.pick,
+            market,
+            selection,
+            line: parsed.pick.line,
+            pickReason: `${formatPickLabel(market, selection, parsed.pick.line)} — ${parsed.pick.reasoning[0]}`,
+            confidence: parsed.pick.confidence,
+            reasoning: parsed.pick.reasoning,
             keyStats: stringArray(entry.keyStats),
-            riskLevel: riskLevel === 'low' || riskLevel === 'high' ? riskLevel : 'medium',
+            riskLevel: parsed.pick.risk,
+            oddsScore: 0,
         });
     }
     return picks;
@@ -704,15 +788,18 @@ function buildAnalystPrompt(shortlist: StoredMatchContext[], predictions: Map<nu
             `| ${m.date}`,
         ];
         if (detail) base.push(`| ${detail}`);
+        if (m.oddsScore > 0) base.push(`| best odds ${m.oddsScore}`);
         return base.join(' ');
     });
-    return `Analyze ${shortlist.length} football fixtures from the list below and suggest the best picks. Use the API-Football percents, advice and form where present.
+    return `Analyze ${shortlist.length} football fixtures from the list below and suggest the best picks. Use the API-Football percents, advice, form and any stored odds where present.
 
-Allowed markets (ONLY these can be graded from the final score): ${ALLOWED_MARKETS.join(', ')}.
+Evaluate several markets per fixture: 1X2, double chance, draw no bet, goal totals at 1.5/2.5/3.5, both teams to score, first-half goals, first-half result, team totals, win to nil and Asian handicap. Choose the single market with the best supported probability and risk, not the favourite by default. Avoid 1X2 unless the evidence for a clear winner is strong, and prefer markets with enough odds value. Lower confidence when information is missing.
+
+Allowed markets and selections (ONLY these can be graded from the final score): ${marketMenuText()}.
 
 Return JSON:
 {
-  "picks": [{ "fixtureId": "id", "homeTeam": "...", "awayTeam": "...", "league": "...", "time": "...", "suggestedBet": "Home Win", "confidence": 78, "reasoning": ["..."], "keyStats": ["..."], "riskLevel": "medium" }]
+  "picks": [{ "fixtureId": "id", "homeTeam": "...", "awayTeam": "...", "league": "...", "time": "...", "market": "total_goals", "selection": "over", "line": 2.5, "pick": "Over 2.5 Goals", "suggestedBet": "Over 2.5 Goals", "confidence": 78, "reasoning": ["...", "...", "..."], "keyStats": ["..."], "riskLevel": "medium" }]
 }
 
 Fixtures:
@@ -721,14 +808,14 @@ ${lines.join('\n')}`;
 
 function buildVerifierPrompt(picks: BatchedPick[]): string {
     const lines = picks.map((pick, i) =>
-        `${i + 1}. ${pick.fixtureId} | ${pick.homeTeam} vs ${pick.awayTeam} | ${pick.league} | ${pick.suggestedBet} | conf ${pick.confidence} | risk ${pick.riskLevel} | ${pick.reasoning.join('; ')}`,
+        `${i + 1}. ${pick.fixtureId} | ${pick.homeTeam} vs ${pick.awayTeam} | ${pick.league} | ${pick.market} ${pick.selection}${pick.line !== null ? ` ${pick.line}` : ''} (${pick.suggestedBet}) | conf ${pick.confidence} | risk ${pick.riskLevel} | ${pick.reasoning.join('; ')}`,
     );
-    return `Verify these ${picks.length} recommendations. Be conservative; remove picks without evidence. Each pick must have a short reasoning and a confidence consistent with the input.
+    return `Verify these ${picks.length} recommendations. Be conservative; remove picks without evidence. Re-check each chosen market and selection against the evidence and replace it with a safer market when needed. Return the same structure as the analyst, using only these allowed markets and selections: ${marketMenuText()}.
 
 Return JSON:
 {
   "verified": true/false,
-  "adjustedRecommendations": [same shape as the picks],
+  "adjustedRecommendations": [same shape as the picks, including market, selection, line and pick],
   "removedMatches": [{ "fixtureId": "id", "reason": "why removed" }],
   "verificationNotes": ["..."]
 }
@@ -755,6 +842,17 @@ interface StoredMatchContext {
     /** Kickoff (matches.kickoff). */
     date: string;
     status: string;
+    /** Highest stored decimal odd for the fixture (0 when none). */
+    oddsScore: number;
+}
+
+/** Highest stored decimal odd, used as the ranking tie-break. */
+function oddsScoreOfRow(row: MatchRow): number {
+    const odds = row.odds;
+    if (!odds) return 0;
+    const values = [odds.home, odds.away, odds.draw]
+        .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+    return values.length > 0 ? Math.max(...values) : 0;
 }
 
 /** Country of a stored match from the details jsonb (undefined when unset). */
@@ -792,6 +890,7 @@ async function getStoredPendingMatches(db: SupabaseClient, date: string): Promis
             country: storedCountry(row),
             date: row.kickoff,
             status: row.status,
+            oddsScore: oddsScoreOfRow(row),
         });
     }
     return contexts;
@@ -809,6 +908,10 @@ export interface ProposedPick {
     tier: PickTier;
     confidence: number;
     suggestedBet: string;
+    market: PickMarket;
+    selection: string;
+    line: number | null;
+    pickReason: string;
 }
 
 export interface RunAutomatedAnalysisResult {
@@ -887,22 +990,38 @@ export async function runAutomatedAnalysis(
     const verified = typeof verifierOut.verified === 'boolean' ? verifierOut.verified : false;
     const removedCount = parseRemovedMatches(verifierOut.removedMatches).length;
 
-    // 5. Keep picks with confidence ≥ MIN_CONFIDENCE; rank: top VIP_COUNT
-    //    → vip, next PAID_COUNT → paid, next FREE_COUNT → free.
+    // 5. Keep picks with confidence ≥ MIN_CONFIDENCE; rank by confidence,
+    //    then lower risk, then apply the tier budgets with the soft diversity
+    //    rule (top VIP_COUNT → vip, next PAID_COUNT → paid, next FREE_COUNT
+    //    → free).
     const seen = new Set<string>();
+    const oddsById = new Map(stored.map((match) => [match.id, match.oddsScore]));
     const sorted: BatchedPick[] = [];
     for (const pick of verifierPicks) {
         if (pick.confidence < MIN_CONFIDENCE || seen.has(pick.fixtureId)) continue;
         seen.add(pick.fixtureId);
-        sorted.push(pick);
+        sorted.push({ ...pick, oddsScore: oddsById.get(Number(pick.fixtureId)) ?? 0 });
     }
-    sorted.sort((a, b) => b.confidence - a.confidence);
+    const riskRank: Record<'low' | 'medium' | 'high', number> = { low: 0, medium: 1, high: 2 };
+    sorted.sort(
+        (a, b) =>
+            b.confidence - a.confidence ||
+            riskRank[a.riskLevel] - riskRank[b.riskLevel] ||
+            b.oddsScore - a.oddsScore,
+    );
     const rankedPicks: RankedPick[] = [];
+    const remaining = [...sorted];
     const tierBudgets: Array<[PickTier, number]> = [['vip', VIP_COUNT], ['paid', PAID_COUNT], ['free', FREE_COUNT]];
     for (const [tier, budget] of tierBudgets) {
-        for (let i = 0; i < budget; i += 1) {
-            const pick = sorted.shift();
-            if (!pick) break;
+        const chosen = selectDiverse(
+            remaining,
+            budget,
+            (pick) => pickKeyOf(pick.market, pick.selection),
+            (pick) => pick.confidence,
+        );
+        for (const pick of chosen) {
+            const index = remaining.indexOf(pick);
+            if (index >= 0) remaining.splice(index, 1);
             rankedPicks.push({ ...pick, tier });
         }
     }
@@ -950,6 +1069,10 @@ export async function runAutomatedAnalysis(
                 tier: pick.tier,
                 confidence: pick.confidence,
                 suggestedBet: pick.suggestedBet,
+                market: pick.market,
+                selection: pick.selection,
+                line: pick.line,
+                pickReason: pick.pickReason,
             })),
         errors,
         verified,
@@ -996,6 +1119,11 @@ async function updateStoredPicks(
                     confidence: pick.confidence,
                     reasoning: pick.reasoning,
                     suggestedBet: pick.suggestedBet,
+                    risk: pick.riskLevel,
+                    pick: pick.suggestedBet,
+                    market: pick.market,
+                    selection: pick.selection,
+                    line: pick.line,
                     generatedAt: now,
                 },
             })

@@ -30,12 +30,15 @@ export interface ApiFootballFixture {
     /** Kickoff time, ISO-8601 (e.g. "2026-11-19T18:00:00+00:00"). */
     date: string;
     league: { id: number; name: string; country: string; logo: string };
-    homeTeam: { name: string; logo: string };
-    awayTeam: { name: string; logo: string };
+    homeTeam: { id: number; name: string; logo: string };
+    awayTeam: { id: number; name: string; logo: string };
     status: string;
     /** 90-minute score (score.fulltime), null until the fixture has started. */
     homeScore: number | null;
     awayScore: number | null;
+    /** Half-time score (score.halftime), used by first-half markets. */
+    htHomeScore: number | null;
+    htAwayScore: number | null;
     /** Final score including extra time (goals), falling back to the
      * 90-minute score — same display semantics as settle.ts. */
     finalHomeScore: number | null;
@@ -59,7 +62,10 @@ interface RawFixture {
         id: number;
         date: string;
         status: { short?: string; long?: string };
-        score?: { fulltime?: { home?: number | null; away?: number | null } };
+        score?: {
+            fulltime?: { home?: number | null; away?: number | null };
+            halftime?: { home?: number | null; away?: number | null };
+        };
         goals?: { home?: number | null; away?: number | null };
     };
     league: { id: number; name: string; country?: string; logo?: string };
@@ -193,17 +199,21 @@ export async function readApiFootballResponse<T>(
 function toFixture(f: RawFixture): ApiFootballFixture {
     const home = f.fixture?.score?.fulltime?.home;
     const away = f.fixture?.score?.fulltime?.away;
+    const htHome = f.fixture?.score?.halftime?.home;
+    const htAway = f.fixture?.score?.halftime?.away;
     const finalHome = f.fixture?.goals?.home;
     const finalAway = f.fixture?.goals?.away;
     return {
         id: f.fixture?.id ?? 0,
         date: f.fixture?.date ?? '',
         league: { id: f.league?.id ?? 0, name: f.league?.name ?? '', country: f.league?.country ?? '', logo: f.league?.logo ?? '' },
-        homeTeam: { name: f.teams?.home?.name ?? '', logo: f.teams?.home?.logo ?? '' },
-        awayTeam: { name: f.teams?.away?.name ?? '', logo: f.teams?.away?.logo ?? '' },
+        homeTeam: { id: f.teams?.home?.id ?? 0, name: f.teams?.home?.name ?? '', logo: f.teams?.home?.logo ?? '' },
+        awayTeam: { id: f.teams?.away?.id ?? 0, name: f.teams?.away?.name ?? '', logo: f.teams?.away?.logo ?? '' },
         status: f.fixture?.status?.short ?? f.fixture?.status?.long ?? '',
         homeScore: typeof home === 'number' ? home : null,
         awayScore: typeof away === 'number' ? away : null,
+        htHomeScore: typeof htHome === 'number' ? htHome : null,
+        htAwayScore: typeof htAway === 'number' ? htAway : null,
         finalHomeScore: typeof finalHome === 'number' ? finalHome : (typeof home === 'number' ? home : null),
         finalAwayScore: typeof finalAway === 'number' ? finalAway : (typeof away === 'number' ? away : null),
     };
@@ -318,6 +328,51 @@ function chunk<T>(items: T[], size: number): T[][] {
  * 20 ids per request, so larger lists are split into sequential batches.
  * Returns status + 90-minute score for each fixture the API knows about.
  */
+/** Minimum reported requests remaining before an opportunistic /teams?search
+ * call is allowed. Never probe the budget with an extra request. */
+export const TEAM_SEARCH_MIN_REMAINING = 15;
+const teamSearchCache = new Map<string, string>();
+
+interface RawTeam {
+    team?: { id: number; name: string; logo?: string };
+}
+
+/**
+ * Resolve a club crest from /teams?search only when the API has reported at
+ * least TEAM_SEARCH_MIN_REMAINING requests left today. Results are cached by
+ * normalised name for the lifetime of the process. Returns null when the
+ * budget guard blocks the call or no unique team is returned.
+ */
+export async function searchTeamLogo(name: string): Promise<string | null> {
+    const cacheKey = name.trim().toLowerCase();
+    if (cacheKey === '') return null;
+    if (teamSearchCache.has(cacheKey)) return teamSearchCache.get(cacheKey) ?? null;
+
+    const remaining = getRateLimitRemaining();
+    if (remaining === null || remaining < TEAM_SEARCH_MIN_REMAINING) return null;
+
+    const key = getApiFootballKey();
+    let res: Response;
+    try {
+        res = await fetch(`${BASE_URL}/teams?search=${encodeURIComponent(name)}`, {
+            headers: { 'x-apisports-key': key },
+        });
+    } catch {
+        return null;
+    }
+    rememberRateLimit(parseRateLimitRemaining(res.headers.get('x-ratelimit-requests-remaining')));
+    const body = await readApiFootballResponse<RawTeam>(res, `team search ${name}`).catch(() => null);
+    const teams = (body?.response ?? [])
+        .map((entry) => entry.team)
+        .filter((team): team is NonNullable<RawTeam['team']> => Boolean(team))
+        .filter((team) => team.logo && team.logo.trim() !== '');
+    // Only accept an unambiguous exact name match — never guess from a fuzzy hit.
+    const exact = teams.filter((team) => team.name.trim().toLowerCase() === cacheKey);
+    const logo = exact.length === 1 ? exact[0].logo ?? null : null;
+    if (logo) teamSearchCache.set(cacheKey, logo);
+    return logo;
+}
+
 export async function fetchFixtureResults(ids: number[]): Promise<ApiFootballFixtureResult[]> {
     const key = getApiFootballKey();
 

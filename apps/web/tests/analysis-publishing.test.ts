@@ -146,8 +146,13 @@ class MockQuery implements PromiseLike<QueryResult> {
         return this;
     }
 
+    maybeSingle(): this {
+        this.singleRow = true;
+        return this;
+    }
+
     private execute(): QueryResult {
-        const rows = this.store[this.table].filter((row) => passesFilters(row, this.filters));
+        const rows = (this.store[this.table] ?? []).filter((row) => passesFilters(row, this.filters));
         if (this.mode === 'update') {
             for (const row of rows) {
                 Object.assign(row, this.values ?? {});
@@ -473,5 +478,80 @@ describe('AI analysis publishing pipeline', () => {
         expect(report.applied).toBe(0);
         expect(report.errors).toHaveLength(1);
         expect(report.errors[0]?.reason).toContain('check constraint violation');
+    });
+
+    it('merges structured fields on approve without erasing earlier ones', async () => {
+        const date = new Date().toISOString().slice(0, 10);
+        const legacyMatch = makeMatchRow('77777777-7777-4777-8777-777777777771', 'af-4001', 'unassigned', date);
+        legacyMatch.ai_prediction = {
+            prediction: 'Earlier pick',
+            confidence: 60,
+            reasoning: ['Earlier reason'],
+            suggestedBet: 'Over 2.5 Goals',
+            pick: 'Over 2.5 Goals',
+            market: 'total_goals',
+            selection: 'over',
+            line: 2.5,
+            sources: ['https://example.com/earlier'],
+            generatedAt: new Date(Date.now() - 86_400_000).toISOString(),
+        };
+        const structuredMatch = makeMatchRow('77777777-7777-4777-8777-777777777772', 'af-4002', 'unassigned', date);
+        structuredMatch.ai_prediction = {
+            prediction: 'Earlier pick',
+            confidence: 55,
+            reasoning: ['Earlier reason'],
+            suggestedBet: 'Over 2.5 Goals',
+            pick: 'Over 2.5 Goals',
+            market: 'total_goals',
+            selection: 'over',
+            line: 2.5,
+            generatedAt: new Date(Date.now() - 86_400_000).toISOString(),
+        };
+        const legacyRec = makeRecommendation('af-4001', 'free');
+        const structuredRec: Recommendation = {
+            ...makeRecommendation('af-4002', 'free'),
+            market: 'double_chance',
+            selection: 'X2',
+            line: null,
+            pick: 'Double Chance X2',
+            suggestedBet: 'Double Chance X2',
+        };
+        const store: MockTables = {
+            matches: [legacyMatch, structuredMatch],
+            analysis_results: [
+                makeAnalysisRow('88888888-8888-4888-8888-888888888888', date, {
+                    free: [legacyRec, structuredRec],
+                    vip: [],
+                    paid: [],
+                }),
+            ],
+            access_tokens: [],
+            membership_requests: [],
+            purchases: [],
+        };
+        const db = createMockDb(store);
+
+        const report = await approveAnalysis(db, {
+            resultId: '88888888-8888-4888-8888-888888888888',
+            approvedBy: 'admin',
+        });
+        expect(report.success).toBe(true);
+        expect(report.applied).toBe(2);
+
+        const legacyPrediction = legacyMatch.ai_prediction as Record<string, unknown>;
+        expect(legacyPrediction.market).toBe('total_goals');
+        expect(legacyPrediction.selection).toBe('over');
+        expect(legacyPrediction.line).toBe(2.5);
+        expect(legacyPrediction.pick).toBe('Home Win');
+        expect(legacyPrediction.confidence).toBe(78);
+
+        const structuredPrediction = structuredMatch.ai_prediction as Record<string, unknown>;
+        expect(structuredPrediction.market).toBe('double_chance');
+        expect(structuredPrediction.selection).toBe('X2');
+        expect(structuredPrediction.line).toBeNull();
+
+        const published = report.report.filter((entry) => entry.status === 'published');
+        expect(published).toHaveLength(2);
+        expect(published.map((entry) => entry.market)).toEqual(['total_goals', 'double_chance']);
     });
 });

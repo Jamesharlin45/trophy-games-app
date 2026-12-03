@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, mock } from 'bun:test';
-import type { MailerSendInput, MailerSendResult } from '../lib/mailer';
+import type { MailOptions } from '../lib/mailer';
 import { createFakeDb, type FakeDb, type Row } from './helpers/fake-supabase';
 
 /**
@@ -23,21 +23,28 @@ const deliveries: string[] = [];
 const afterTasks: Array<() => Promise<unknown>> = [];
 const previousEnv: Record<string, string | undefined> = {};
 
-const mailerModule = await import('../lib/mailer');
-mock.module('@/lib/mailer', () => ({
-    ...mailerModule,
-    sendMail: async (input: MailerSendInput): Promise<MailerSendResult> => {
-        deliveries.push(input.to);
-        if (!providerAccepts) {
-            return { ok: false, error: 'Recipient was not accepted (rejected: 1)', response: '550 rejected' };
-        }
-        return {
-            ok: true,
-            messageId: 'test-message-id',
-            response: '250 ok',
-            accepted: [input.to],
-            rejected: [],
-        };
+mock.module('nodemailer', () => ({
+    default: {
+        createTransport: () => ({
+            verify: async () => undefined,
+            sendMail: async (options: MailOptions) => {
+                deliveries.push(options.to);
+                if (!providerAccepts) {
+                    return {
+                        accepted: [],
+                        rejected: [options.to],
+                        response: '550 rejected',
+                        messageId: 'test-message-id',
+                    };
+                }
+                return {
+                    messageId: 'test-message-id',
+                    response: '250 ok',
+                    accepted: [options.to],
+                    rejected: [],
+                };
+            },
+        }),
     },
 }));
 
@@ -57,6 +64,12 @@ const cronRoute = await import('../app/api/cron/send-emails/route');
 const verifyRoute = await import('../app/api/app/tokens/verify-token/route');
 const historyRoute = await import('../app/api/app/matches/history/route');
 const { scheduleDueEmails, scheduleTokenEmail } = await import('../lib/email-opportunistic');
+
+// Bun module mocks are process-global; restore them when this file finishes so
+// later test files observe the real modules.
+afterAll(() => {
+    mock.restore();
+});
 
 function setEnv(key: string, value: string): void {
     if (!(key in previousEnv)) previousEnv[key] = process.env[key];

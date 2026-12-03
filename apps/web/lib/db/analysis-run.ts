@@ -22,6 +22,15 @@ import { nowIso } from '@/lib/db/dates';
 import { TRENDING_LEAGUES, TRENDING_LEAGUE_IDS } from '@trophy-games/shared';
 import { mapAnalysisResult, type AnalysisResult, type AnalysisResultRow, type Recommendation, type StoredProposal } from './analysis';
 import type { MatchRow } from './types';
+import {
+    formatPickLabel,
+    marketMenuText,
+    parseStructuredPick,
+    pickKeyOf,
+    selectDiverse,
+    type PickMarket,
+    type ValidatedPick,
+} from '../pick-market';
 
 // --- Tier split constants (top of this file) ---
 export const FREE_COUNT = 3;
@@ -68,6 +77,17 @@ export interface PerMatchResult {
     league: string;
     timestamp: string;
     oddsScore: number;
+    /** Structured market fields; null on legacy stored proposals. */
+    market: PickMarket | null;
+    selection: string | null;
+    line: number | null;
+    /** Market plus the one-line reason the ranker kept this pick. */
+    pickReason: string;
+}
+
+export interface NoPickEntry {
+    matchId: string;
+    reason: string;
 }
 
 export interface RunChunkResult {
@@ -75,6 +95,8 @@ export interface RunChunkResult {
     total: number;
     analysed: number;
     errors: string[];
+    /** Matches where both analyst attempts produced invalid output. */
+    noPicks: NoPickEntry[];
     /** Candidates excluded because they had already started. */
     excludedStarted: number;
     /** Candidates skipped because they already had stored proposals (no rerun). */
@@ -113,41 +135,54 @@ interface DeepSeekCallResult {
 
 const SYSTEM_PROMPT_ANALYST = `You are an elite football betting analyst with 15+ years of experience.
 
-For the match, provide:
-1. pick: the recommended bet outcome, e.g. "Home Win", "Away Win", "Draw", "Both Teams To Score", "Over 2.5 Goals" or "Under 2.5 Goals"
-2. confidence: 1-100
-3. risk: "low", "medium" or "high"
-4. suggestedBet: the specific bet, e.g. "Home Win" or "Over 2.5 Goals"
-5. reasoning: 2-4 short analytical points as an array of strings
-6. sources: up to 3 URLs from the web search citations
+Evaluate several markets for the match before choosing one pick:
+- 1X2, double chance, draw no bet, goal totals at 1.5, 2.5 and 3.5, both teams to score, first-half goals, first-half result, team totals, win to nil and Asian handicap.
+- Use form, head to head, injuries, suspensions, lineups, standings, scoring and conceding rates and the available odds (including detailedOdds when present).
+- Choose the single market with the best supported probability and risk, not the favourite by default.
+- Avoid 1X2 unless the evidence for a clear winner is strong. Prefer markets with enough odds value.
+- Lower the confidence when information is missing. Do not invent data.
 
-Rules:
-- Use the web search tool to find current team form (last 5-10 matches), injuries, suspensions, lineup news and match context.
-- If you cannot find reliable information, lower the confidence and say so in the reasoning.
-- Do not invent data.
-- Return ONLY valid JSON:
+Allowed markets and selections (ONLY these are gradeable):
+${marketMenuText()}
+
+Return ONLY valid JSON with exactly these fields:
 {
-  "pick": "Home Win",
+  "market": "total_goals",
+  "selection": "over",
+  "line": 2.5,
+  "pick": "Over 2.5 Goals",
   "confidence": 78,
   "risk": "medium",
-  "suggestedBet": "Home Win",
-  "reasoning": ["...", "..."],
-  "sources": ["https://example.com/1", "https://example.com/2"]
-}`;
+  "reasoning": ["...", "...", "..."],
+  "sources": ["https://example.com/1"]
+}
+- line is a number for goal totals, team totals and Asian handicap, otherwise null.
+- pick is a short human label such as "Over 2.5 Goals" or "Double Chance 1X".
+- reasoning must contain 3 to 5 short analytical points.
+- sources is an array of up to 3 URLs from the web search citations.
+- If no market has enough support, return {"pick": "No pick", "confidence": 0, "risk": "high", "reasoning": ["..."], "sources": []} instead of guessing.`;
 
-const SYSTEM_PROMPT_VERIFIER = `You are a senior betting verification analyst. Double-check the analyst's pick for the match.
+const SYSTEM_PROMPT_VERIFIER = `You are a senior betting verification analyst. Re-check the analyst's chosen market against the evidence.
 
-Verify the confidence, risk and suggestedBet. Adjust the confidence down when evidence is weak, and say so in the reasoning.
+You may keep the pick, adjust its confidence/risk, or replace it with a safer market when the evidence does not support the original choice. Only use a market and selection the grading engine can settle.
 
-Return ONLY valid JSON with the same shape as the analyst output:
+Allowed markets and selections (ONLY these):
+${marketMenuText()}
+
+Return ONLY valid JSON with the same structure as the analyst output:
 {
-  "pick": "...",
-  "confidence": 78,
-  "risk": "medium",
-  "suggestedBet": "...",
-  "reasoning": ["...", "..."],
-  "sources": ["https://example.com/1", "https://example.com/2"]
-}`;
+  "market": "double_chance",
+  "selection": "X2",
+  "line": null,
+  "pick": "Double Chance X2",
+  "confidence": 72,
+  "risk": "low",
+  "reasoning": ["...", "...", "..."],
+  "sources": ["https://example.com/1"]
+}
+- Lower confidence when evidence is weak and say so in the reasoning.
+- reasoning must contain 3 to 5 short points.
+- If nothing is safe, return {"pick": "No pick", "confidence": 0, "risk": "high", "reasoning": ["..."], "sources": []}.`;
 
 function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -161,6 +196,10 @@ function deepSeekErrorStatus(status: number): number {
 
 function isRetryableStatus(status: number): boolean {
     return status === 408 || status === 429 || status >= 500;
+}
+
+function isHttpUrl(url: string): boolean {
+    return url.startsWith('http://') || url.startsWith('https://');
 }
 
 function collectSources(message: DeepSeekMessage): string[] {
@@ -277,38 +316,6 @@ function extractJsonObject(text: string): Record<string, unknown> | null {
     return null;
 }
 
-function stringField(obj: Record<string, unknown>, key: string): string {
-    const value = obj[key];
-    return typeof value === 'string' ? value.trim() : '';
-}
-
-function numberField(value: unknown): number | null {
-    return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function confidenceField(obj: Record<string, unknown>, fallback: number): number {
-    const n = numberField(obj.confidence);
-    if (n === null) return fallback;
-    return Math.min(100, Math.max(0, Math.round(n)));
-}
-
-function riskField(obj: Record<string, unknown>, fallback: 'low' | 'medium' | 'high'): 'low' | 'medium' | 'high' {
-    const value = obj.risk;
-    return value === 'low' || value === 'medium' || value === 'high' ? value : fallback;
-}
-
-function stringArrayField(value: unknown): string[] {
-    if (!Array.isArray(value)) return [];
-    return value
-        .filter((v): v is string => typeof v === 'string' && v.trim() !== '')
-        .map((v) => v.trim())
-        .slice(0, MAX_SOURCES_PER_PICK);
-}
-
-function isHttpUrl(url: string): boolean {
-    return url.startsWith('http://') || url.startsWith('https://');
-}
-
 function oddsScoreOf(row: MatchRow): number {
     const odds = row.odds;
     if (!odds) return 0;
@@ -331,12 +338,16 @@ function buildAnalystUserPrompt(row: MatchRow): string {
         row.odds ? `odds: ${JSON.stringify(row.odds)}` : null,
         row.details ? `details: ${JSON.stringify(row.details)}` : null,
     ].filter((v): v is string => v !== null);
-    return `Analyze this football match:\n${context.join('\n')}\n\nReturn the pick as JSON.`;
+    return `Analyze this football match and choose ONE market the grading engine can settle.\n${context.join('\n')}\n\nAllowed markets and selections (ONLY these): ${marketMenuText()}\n\nReturn ONLY the JSON object with market, selection, line (number or null), pick, confidence, risk, reasoning (3-5 points) and sources.`;
 }
 
 function pickToJson(p: PerMatchResult): Record<string, unknown> {
     return {
+        market: p.market,
+        selection: p.selection,
+        line: p.line,
         pick: p.pick,
+        pickReason: p.pickReason,
         confidence: p.confidence,
         risk: p.risk,
         suggestedBet: p.suggestedBet,
@@ -346,54 +357,79 @@ function pickToJson(p: PerMatchResult): Record<string, unknown> {
 }
 
 function buildVerifierUserPrompt(row: MatchRow, analystPick: PerMatchResult): string {
-    return `Verify the analyst's pick for the match.\nMatch: ${row.home_team} vs ${row.away_team} (id: ${row.id}, league: ${row.league}, timestamp: ${row.kickoff})\nAnalyst output (JSON, including its sources): ${JSON.stringify(pickToJson(analystPick))}\n\nReturn the pick as JSON with the same shape as the analyst output.`;
+    return `Verify the analyst's pick for the match.\nMatch: ${row.home_team} vs ${row.away_team} (id: ${row.id}, league: ${row.league}, timestamp: ${row.kickoff})\nAnalyst output (JSON, including its market and sources): ${JSON.stringify(pickToJson(analystPick))}\n\nAllowed markets and selections (ONLY these): ${marketMenuText()}\n\nKeep, adjust or replace the market with a safer gradeable one. Return ONLY the JSON object with the same shape as the analyst output.`;
 }
 
 // --- Parsing model output ---
 
-function parseAnalystPick(content: string | null | undefined, row: MatchRow): PerMatchResult | null {
-    if (typeof content !== 'string' || content.trim() === '') return null;
-    const obj = extractJsonObject(content);
-    if (!obj) return null;
-    const pick = stringField(obj, 'pick') || stringField(obj, 'suggestedBet');
-    if (pick === '') return null;
+/** One model answer, after structured validation. An explicit "No pick" is
+ * kept separate from invalid JSON so a deliberate abstention is not retried. */
+type ParsedPickOutcome =
+    | { status: 'valid'; pick: PerMatchResult }
+    | { status: 'no_pick'; reason: string }
+    | { status: 'invalid'; errors: string[] };
+
+function rowAnchor(row: MatchRow): PerMatchResult {
     return {
         matchId: row.id,
-        pick,
-        confidence: confidenceField(obj, 70),
-        risk: riskField(obj, 'medium'),
-        suggestedBet: stringField(obj, 'suggestedBet') || pick,
-        reasoning: stringArrayField(obj.reasoning),
-        sources: stringArrayField(obj.sources).filter(isHttpUrl),
+        pick: '',
+        confidence: 0,
+        risk: 'medium',
+        suggestedBet: '',
+        reasoning: [],
+        sources: [],
         homeTeam: row.home_team,
         awayTeam: row.away_team,
         league: row.league,
         timestamp: row.kickoff,
         oddsScore: oddsScoreOf(row),
+        market: null,
+        selection: null,
+        line: null,
+        pickReason: '',
     };
 }
 
-function parseVerifierPick(content: string | null | undefined, analystPick: PerMatchResult): PerMatchResult {
-    if (typeof content === 'string') {
-        const obj = extractJsonObject(content);
-        if (obj) {
-            const pick = stringField(obj, 'pick') || stringField(obj, 'suggestedBet') || analystPick.pick;
-            const suggestedBet = stringField(obj, 'suggestedBet') || analystPick.suggestedBet || pick;
-            const reasoning = stringArrayField(obj.reasoning);
-            const sources = stringArrayField(obj.sources).filter(isHttpUrl);
-            const out: PerMatchResult = {
-                ...analystPick,
-                pick,
-                suggestedBet,
-                risk: riskField(obj, analystPick.risk),
-                confidence: confidenceField(obj, analystPick.confidence),
-                reasoning: reasoning.length > 0 ? reasoning : analystPick.reasoning,
-                sources: sources.length > 0 ? sources : analystPick.sources,
-            };
-            return out;
-        }
+function pickFromValidated(validated: ValidatedPick, anchor: PerMatchResult): PerMatchResult {
+    const label = formatPickLabel(validated.market, validated.selection, validated.line);
+    return {
+        ...anchor,
+        pick: validated.pick || label,
+        confidence: validated.confidence,
+        risk: validated.risk,
+        suggestedBet: label,
+        reasoning: validated.reasoning,
+        sources: validated.sources.length > 0 ? validated.sources : anchor.sources,
+        market: validated.market,
+        selection: validated.selection,
+        line: validated.line,
+        pickReason: `${label} — ${validated.reasoning[0] ?? 'supported by the analysed evidence'}`,
+    };
+}
+
+export function parseAnalystPick(content: string | null | undefined, row: MatchRow): ParsedPickOutcome {
+    if (typeof content !== 'string' || content.trim() === '') {
+        return { status: 'invalid', errors: ['empty response'] };
     }
-    return analystPick;
+    const obj = extractJsonObject(content);
+    if (!obj) return { status: 'invalid', errors: ['response did not contain a JSON object'] };
+    const parsed = parseStructuredPick(obj);
+    if (parsed.status !== 'valid') return parsed;
+    return { status: 'valid', pick: pickFromValidated(parsed.pick, rowAnchor(row)) };
+}
+
+export function parseVerifierPick(
+    content: string | null | undefined,
+    analystPick: PerMatchResult,
+): ParsedPickOutcome {
+    if (typeof content !== 'string' || content.trim() === '') {
+        return { status: 'invalid', errors: ['empty response'] };
+    }
+    const obj = extractJsonObject(content);
+    if (!obj) return { status: 'invalid', errors: ['response did not contain a JSON object'] };
+    const parsed = parseStructuredPick(obj);
+    if (parsed.status !== 'valid') return parsed;
+    return { status: 'valid', pick: pickFromValidated(parsed.pick, analystPick) };
 }
 
 // --- Match analysis with web search (per match: analyst + verifier) ---
@@ -412,6 +448,33 @@ function proposalFromPick(pick: PerMatchResult): StoredProposal {
         league: pick.league,
         timestamp: pick.timestamp,
         oddsScore: pick.oddsScore,
+        ...(pick.market ? { market: pick.market } : {}),
+        ...(pick.selection ? { selection: pick.selection } : {}),
+        line: pick.line,
+        pickReason: pick.pickReason,
+    };
+}
+
+/** Stored marker for a match with no valid pick. Keeping it in proposals
+ * stops the same match from being retried forever. */
+function noPickProposal(row: MatchRow, reason: string): StoredProposal {
+    return {
+        matchId: row.id,
+        pick: 'No pick',
+        confidence: 0,
+        risk: 'high',
+        suggestedBet: 'No pick',
+        reasoning: [reason],
+        sources: [],
+        homeTeam: row.home_team,
+        awayTeam: row.away_team,
+        league: row.league,
+        timestamp: row.kickoff,
+        oddsScore: oddsScoreOf(row),
+        line: null,
+        pickReason: `No pick — ${reason}`,
+        noPick: true,
+        noPickReason: reason,
     };
 }
 
@@ -429,6 +492,10 @@ function pickFromProposal(proposal: StoredProposal): PerMatchResult {
         league: proposal.league,
         timestamp: proposal.timestamp,
         oddsScore: proposal.oddsScore,
+        market: proposal.market ?? null,
+        selection: proposal.selection ?? null,
+        line: proposal.line ?? null,
+        pickReason: proposal.pickReason ?? proposal.suggestedBet,
     };
 }
 
@@ -451,41 +518,87 @@ async function saveProposals(db: SupabaseClient, resultId: string, proposals: St
     if (error) throw new Error(`Failed to store proposals: ${error.message}`);
 }
 
-async function analyseMatch(
+async function callAnalyst(
     row: MatchRow,
     apiKey: string,
-): Promise<{ proposal: StoredProposal; calls: number }> {
-    let calls = 0;
-    // Analyst: web search ON — one call per match.
-    const analystOut = await callDeepSeek(SYSTEM_PROMPT_ANALYST, buildAnalystUserPrompt(row), apiKey, {
+    previousErrors?: string[],
+): Promise<ParsedPickOutcome> {
+    const correction = previousErrors && previousErrors.length > 0
+        ? `\n\nYour previous answer was rejected: ${previousErrors.join('; ')}. Return a valid JSON object with an allowed market/selection, a numeric line where required and 3-5 reasoning points, or {"pick":"No pick"} only when no market is supported.`
+        : '';
+    const out = await callDeepSeek(SYSTEM_PROMPT_ANALYST, `${buildAnalystUserPrompt(row)}${correction}`, apiKey, {
         search: true,
         maxTokens: ANALYST_MAX_TOKENS,
     });
-    calls += 1;
-    const analystPick = parseAnalystPick(analystOut.content, row) ?? {
-        matchId: row.id,
-        pick: `${row.home_team} vs ${row.away_team}`,
-        confidence: 70,
-        risk: 'medium' as const,
-        suggestedBet: 'Home Win',
-        reasoning: [],
-        sources: [],
-        homeTeam: row.home_team,
-        awayTeam: row.away_team,
-        league: row.league,
-        timestamp: row.kickoff,
-        oddsScore: oddsScoreOf(row),
-    };
-    // Verifier: web search OFF, analyst JSON + sources as input.
-    const verifierOut = await callDeepSeek(
+    return parseAnalystPick(out.content, row);
+}
+
+async function callVerifier(
+    row: MatchRow,
+    analystPick: PerMatchResult,
+    apiKey: string,
+): Promise<ParsedPickOutcome> {
+    const out = await callDeepSeek(
         SYSTEM_PROMPT_VERIFIER,
         buildVerifierUserPrompt(row, analystPick),
         apiKey,
         { search: false, maxTokens: VERIFIER_MAX_TOKENS },
     );
+    return parseVerifierPick(out.content, analystPick);
+}
+
+interface MatchAnalysis {
+    proposal: StoredProposal;
+    calls: number;
+    noPick?: NoPickEntry;
+}
+
+async function analyseMatch(row: MatchRow, apiKey: string): Promise<MatchAnalysis> {
+    let calls = 0;
+
+    // Analyst: web search ON. Structured validation; retry invalid output
+    // once, then record "no pick" instead of defaulting to Home Win.
+    let analyst = await callAnalyst(row, apiKey);
     calls += 1;
-    const finalPick = parseVerifierPick(verifierOut.content, analystPick);
-    return { proposal: proposalFromPick(finalPick), calls };
+    if (analyst.status === 'invalid') {
+        analyst = await callAnalyst(row, apiKey, analyst.errors);
+        calls += 1;
+    }
+    if (analyst.status === 'invalid') {
+        const reason = `invalid analyst output after retry: ${analyst.errors.join('; ')}`;
+        return { proposal: noPickProposal(row, reason), calls, noPick: { matchId: row.id, reason } };
+    }
+    if (analyst.status === 'no_pick') {
+        return {
+            proposal: noPickProposal(row, analyst.reason),
+            calls,
+            noPick: { matchId: row.id, reason: analyst.reason },
+        };
+    }
+
+    const analystPick = analyst.pick;
+
+    // Verifier: web search OFF, analyst JSON + sources as input. It may
+    // replace the market with a safer one; invalid output is retried once,
+    // then the analyst's valid pick is kept.
+    let verifier = await callVerifier(row, analystPick, apiKey);
+    calls += 1;
+    if (verifier.status === 'invalid') {
+        verifier = await callVerifier(row, analystPick, apiKey);
+        calls += 1;
+    }
+    if (verifier.status === 'valid') {
+        return { proposal: proposalFromPick(verifier.pick), calls };
+    }
+    if (verifier.status === 'no_pick') {
+        return {
+            proposal: noPickProposal(row, verifier.reason),
+            calls,
+            noPick: { matchId: row.id, reason: verifier.reason },
+        };
+    }
+
+    return { proposal: proposalFromPick(analystPick), calls };
 }
 
 async function processChunk(
@@ -493,10 +606,11 @@ async function processChunk(
     matches: MatchRow[],
     apiKey: string,
     errors: string[],
-): Promise<{ proposals: StoredProposal[]; calls: number }> {
+): Promise<{ proposals: StoredProposal[]; calls: number; noPicks: NoPickEntry[] }> {
     let next = 0;
     let fatal: DeepSeekApiError | null = null;
     const proposals: StoredProposal[] = [];
+    const noPicks: NoPickEntry[] = [];
     let calls = 0;
     const worker = async (): Promise<void> => {
         while (fatal === null) {
@@ -507,6 +621,7 @@ async function processChunk(
                 const result = await analyseMatch(matches[idx], apiKey);
                 calls += result.calls;
                 proposals.push(result.proposal);
+                if (result.noPick) noPicks.push(result.noPick);
             } catch (err) {
                 if (err instanceof DeepSeekApiError && (err.status === 401 || err.status === 402)) {
                     fatal = err;
@@ -520,7 +635,7 @@ async function processChunk(
     for (let i = 0; i < PARALLEL_WORKERS; i += 1) workers.push(worker());
     await Promise.all(workers);
     if (fatal) throw fatal;
-    return { proposals, calls };
+    return { proposals, calls, noPicks };
 }
 
 // --- Ranges and candidate discovery ---
@@ -657,11 +772,12 @@ async function getCandidateMatches(db: SupabaseClient, start: string, end: strin
 const RISK_RANK: Record<'low' | 'medium' | 'high', number> = { low: 0, medium: 1, high: 2 };
 
 /** In-code ranking (deterministic): sort by confidence desc, ties lower
- * risk first then higher odds; assign tiers greedily — Free up to
- * FREE_COUNT, then VIP up to VIP_COUNT, then Paid up to PAID_COUNT. Picks
- * below MIN_TIP_CONFIDENCE get no tier and stay unassigned; when fewer than
- * 10 qualify the tiers are still filled in Free → VIP → Paid order. */
-function rankPicksInCode(picks: PerMatchResult[]): TierSplit {
+ * risk first then higher odds; assign tiers greedily with a soft diversity
+ * rule — Free up to FREE_COUNT, then VIP up to VIP_COUNT, then Paid up to
+ * PAID_COUNT. Picks below MIN_TIP_CONFIDENCE get no tier and stay
+ * unassigned; when fewer than 10 qualify the tiers are still filled in
+ * Free → VIP → Paid order. */
+export function rankPicksInCode(picks: PerMatchResult[]): TierSplit {
     const sorted = [...picks].sort(
         (a, b) =>
             b.confidence - a.confidence ||
@@ -669,17 +785,23 @@ function rankPicksInCode(picks: PerMatchResult[]): TierSplit {
             (b.oddsScore ?? 0) - (a.oddsScore ?? 0),
     );
     const out: TierSplit = { free: [], vip: [], paid: [] };
-    for (const pick of sorted) {
-        if (pick.confidence < MIN_TIP_CONFIDENCE) continue;
-        if (out.free.length < FREE_COUNT) {
-            out.free.push(pick.matchId);
-        } else if (out.vip.length < VIP_COUNT) {
-            out.vip.push(pick.matchId);
-        } else if (out.paid.length < PAID_COUNT) {
-            out.paid.push(pick.matchId);
-        } else {
-            break;
-        }
+    let remaining = sorted.filter((pick) => pick.confidence >= MIN_TIP_CONFIDENCE);
+    const tierBudgets: Array<[keyof TierSplit, number]> = [
+        ['free', FREE_COUNT],
+        ['vip', VIP_COUNT],
+        ['paid', PAID_COUNT],
+    ];
+    for (const [tier, budget] of tierBudgets) {
+        if (remaining.length === 0) break;
+        const chosen = selectDiverse(
+            remaining,
+            budget,
+            (pick) => pickKeyOf(pick.market, pick.selection),
+            (pick) => pick.confidence,
+        );
+        const chosenSet = new Set(chosen);
+        remaining = remaining.filter((pick) => !chosenSet.has(pick));
+        out[tier].push(...chosen.map((pick) => pick.matchId));
     }
     return out;
 }
@@ -699,6 +821,10 @@ function toRecommendation(p: PerMatchResult, tier: Tier): Recommendation {
         risk: p.risk,
         sources: p.sources,
         pick: p.pick,
+        ...(p.market ? { market: p.market } : {}),
+        ...(p.selection ? { selection: p.selection } : {}),
+        line: p.line,
+        pickReason: p.pickReason,
     };
 }
 
@@ -761,7 +887,9 @@ async function maybeCompleteRanking(
         .select('proposals')
         .eq('id', row._id)
         .single();
-    const picks = ((data?.proposals as StoredProposal[] | null) ?? []).map(pickFromProposal);
+    const picks = ((data?.proposals as StoredProposal[] | null) ?? [])
+        .filter((proposal) => !proposal.noPick)
+        .map(pickFromProposal);
 
     const split: TierSplit = picks.length > 0 ? rankPicksInCode(picks) : { free: [], vip: [], paid: [] };
 
@@ -811,10 +939,12 @@ export async function processRunChunk(
 
     let processedCount = 0;
     let deepseekCalls = 0;
+    let noPicks: NoPickEntry[] = [];
     if (toDo.length > 0) {
         const chunk = toDo.slice(0, CHUNK_SIZE);
         const chunkResult = await processChunk(db, chunk, apiKey, errors);
         deepseekCalls = chunkResult.calls;
+        noPicks = chunkResult.noPicks;
         // Store the proposals while the run is in progress; matches are
         // untouched — the Approve step publishes them.
         await saveProposals(db, arRow._id, chunkResult.proposals);
@@ -826,12 +956,15 @@ export async function processRunChunk(
         .select('proposals')
         .eq('id', arRow._id)
         .single();
-    const analysed = ((data?.proposals as StoredProposal[] | null) ?? []).length;
+    const analysed = ((data?.proposals as StoredProposal[] | null) ?? [])
+        .filter((proposal) => !proposal.noPick)
+        .length;
 
     const base = {
         total: limited.length,
         analysed,
         errors,
+        noPicks,
         excludedStarted: candidates.excludedStarted,
         skipped,
         deepseekCalls,

@@ -13,16 +13,41 @@ interface Match {
     homeTeam: string;
     awayTeam: string;
     league: string;
+    leagueLogo?: string;
+    homeTeamLogo?: string;
+    awayTeamLogo?: string;
     timestamp: string;
     matchDate?: string;
     status: string;
     matchType?: string;
+    settledBy?: 'auto' | 'ai' | 'admin';
+    settleReason?: string;
     aiPrediction?: {
         prediction: string;
         confidence?: number;
         reasoning: string[];
         suggestedBet?: string;
     };
+}
+
+/** Crest with a neutral initial fallback when the image is missing. */
+function Crest({ src, name, className }: { src?: string; name: string; className?: string }) {
+    if (!src) {
+        return (
+            <span className={`inline-flex items-center justify-center rounded-full bg-zinc-200 text-zinc-500 font-bold uppercase dark:bg-zinc-700 dark:text-zinc-300 ${className ?? ''}`} title={name}>
+                {name.slice(0, 2)}
+            </span>
+        );
+    }
+    return (
+        <span
+            role="img"
+            aria-label={`${name} crest`}
+            title={name}
+            className={`inline-block bg-contain bg-center bg-no-repeat ${className ?? ''}`}
+            style={{ backgroundImage: `url("${src.replace(/"/g, '%22')}")` }}
+        />
+    );
 }
 
 interface PredictionForm {
@@ -269,14 +294,24 @@ export default function AdminPredictionsPage() {
                                     <div className={`shrink-0 w-2 h-2 rounded-full ${hasPred ? 'bg-green-500' : 'bg-orange-400'}`} title={hasPred ? 'Has prediction' : 'No prediction'} />
 
                                     <div className="flex-1 min-w-0">
-                                        <div className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 truncate">
-                                            {match.homeTeam} <span className="text-zinc-400 font-normal">vs</span> {match.awayTeam}
+                                        <div className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 truncate flex items-center gap-1.5">
+                                            <Crest src={match.homeTeamLogo} name={match.homeTeam} className="h-5 w-5 shrink-0" />
+                                            <span className="truncate">{match.homeTeam}</span>
+                                            <span className="text-zinc-400 font-normal">vs</span>
+                                            <Crest src={match.awayTeamLogo} name={match.awayTeam} className="h-5 w-5 shrink-0" />
+                                            <span className="truncate">{match.awayTeam}</span>
                                         </div>
                                         <div className="text-xs text-zinc-500 mt-0.5 flex items-center gap-2 flex-wrap">
+                                            <Crest src={match.leagueLogo} name={match.league} className="h-3.5 w-3.5 rounded-sm" />
                                             <span>{match.league}</span>
                                             <span>·</span>
                                             <span>{matchDate}</span>
                                             {match.status && <span className="text-zinc-400">· {match.status}</span>}
+                                            {match.settledBy && (
+                                                <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-semibold text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400" title={match.settleReason}>
+                                                    settled by {match.settledBy}
+                                                </span>
+                                            )}
                                         </div>
                                     </div>
 

@@ -5,6 +5,7 @@ import { runAutomatedAnalysis } from '@/lib/db/analysis';
 import { markExpiredGrantsAsExpired } from '@/lib/db/tokens';
 import { syncFixtures, type SyncFixturesResult } from '@/lib/sync-fixtures';
 import { settleMatches } from '@/lib/settle';
+import { backfillMissingLogos } from '@/lib/db/logos';
 import { isCronRequestAuthorized } from '@/lib/cron-auth';
 
 export const dynamic = 'force-dynamic';
@@ -69,6 +70,17 @@ export async function GET(req: Request) {
         console.error('[Cron Daily] Marking expired grants failed:', error);
     }
 
+    // Idempotent logo backfill for the last three days: every settled or
+    // published match keeps a crest and league logo.
+    let logos: Awaited<ReturnType<typeof backfillMissingLogos>> | null = null;
+    let logoError: string | null = null;
+    try {
+        logos = await backfillMissingLogos(db, { days: 3 });
+    } catch (error) {
+        logoError = error instanceof Error ? error.message : String(error);
+        console.error('[Cron Daily] Logo backfill failed:', error);
+    }
+
     let analysis: Awaited<ReturnType<typeof runAutomatedAnalysis>> | null = null;
     let analysisError: string | null = null;
     try {
@@ -85,6 +97,8 @@ export async function GET(req: Request) {
         syncError,
         settle,
         expiredMarked,
+        logos,
+        logoError,
         analysis,
         analysisError,
     });
