@@ -1,7 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { nowIso } from '@/lib/db/dates';
-import { gradePick, type SettlementOutcome } from '../settle';
-import type { MatchRow } from './types';
+import { gradePickDetailed, pickText, type MatchScores, type SettlementOutcome } from '../grading';
+import {
+    pickInputOf,
+    scoresFromRow,
+    settlementUpdates,
+    type SettlementDecision,
+} from '../settlement';import type { MatchRow } from './types';
 
 /** Manual result entry: an admin supplies final scores, or an explicit outcome
  * when a pick cannot be graded from the score. */
@@ -19,6 +23,7 @@ export interface SetResultResult {
     ungradable: boolean;
     homeScore: number | null;
     awayScore: number | null;
+    reason: string;
 }
 
 export class SetResultRequestError extends Error {
@@ -49,7 +54,7 @@ function validScore(value: number | undefined, label: string): number | undefine
  * Store a final score and grade the published pick. The admin can override the
  * computed outcome (needed for ungradable markets or cancelled matches). The
  * full settlement is also mirrored into details.settlement for the app's void
- * filtering.
+ * filtering, and settled_by/settle_reason record the admin as the source.
  */
 export async function setManualResult(
     db: SupabaseClient,
@@ -89,54 +94,64 @@ export async function setManualResult(
     }
     if (!row) throw new SetResultRequestError('Match not found.', 404);
 
-    const rowId = row.id;
-    const market = row.ai_prediction?.suggestedBet?.trim() ?? '';
-    const graded = !explicit && homeScore !== undefined && awayScore !== undefined && market
-        ? gradePick(market, homeScore, awayScore)
-        : null;
-    const outcome = explicit ?? graded;
-    if (!outcome) {
-        throw new SetResultRequestError(
-            market
-                ? `The market "${market}" cannot be graded from the score. Choose WIN, LOSS or VOID.`
-                : 'This tip has no market. Choose WIN, LOSS or VOID.',
-            422,
-        );
+    const storedScores = scoresFromRow(row);
+    const scores: MatchScores = {
+        home: homeScore ?? storedScores.home,
+        away: awayScore ?? storedScores.away,
+        htHome: storedScores.htHome,
+        htAway: storedScores.htAway,
+        stats: storedScores.stats,
+    };
+    const input2 = pickInputOf(row);
+    const market = pickText(input2);
+
+    let gradedAutomatically = false;
+    let decision: SettlementDecision;    if (explicit) {
+        decision = {
+            outcome: explicit,
+            source: 'admin',
+            reason: `Admin set ${input.outcome}${market ? ` for "${market}"` : ''}`,
+            market,
+        };
+    } else {
+        const graded = gradePickDetailed(input2, scores);
+        if (graded.outcome === null) {
+            throw new SetResultRequestError(
+                graded.reason === 'market not recognised from the score'
+                    ? `The market "${market}" cannot be graded from the score. Choose WIN, LOSS or VOID.`
+                    : `Cannot grade this pick automatically: ${graded.reason}. Choose WIN, LOSS or VOID.`,
+                422,
+            );
+        }
+        gradedAutomatically = true;
+        decision = {
+            outcome: graded.outcome,
+            source: 'admin',
+            reason: `Admin score entry: ${graded.reason}`,
+            market: graded.market,
+        };
     }
 
-    const previous = (row.details ?? {}) as Record<string, unknown>;
-    const settlement = {
-        ...(previous.settlement && typeof previous.settlement === 'object'
-            ? (previous.settlement as Record<string, unknown>)
-            : {}),
-        outcome,
-        market: market || null,
-        homeScore: homeScore ?? null,
-        awayScore: awayScore ?? null,
-        status: 'FT',
-        settledAt: nowIso(),
-        source: 'manual',
-    };
-
-    const updates: Record<string, unknown> = {
-        status: 'FINISHED',
-        is_history: true,
-        result: outcome === 'won' ? 'win' : outcome === 'lost' ? 'lose' : 'void',
-        details: { ...previous, settlement },
-    };
+    const updates = settlementUpdates(row, decision, scores, {}, 'admin');
+    if (!updates) {
+        throw new SetResultRequestError('The result could not be stored.', 422);
+    }
+    updates.status = 'Finished';
+    updates.is_history = true;
     if (homeScore !== undefined && awayScore !== undefined) {
         updates.score = `${homeScore}-${awayScore}`;
     }
 
-    const { error: updateError } = await db.from('matches').update(updates).eq('id', rowId);
+    const { error: updateError } = await db.from('matches').update(updates).eq('id', row.id);
     if (updateError) throw new Error(`Failed to save result: ${updateError.message}`);
 
     return {
         id: matchId,
-        outcome,
-        gradedAutomatically: graded !== null,
-        ungradable: graded === null && outcome !== 'void' && !market,
-        homeScore: homeScore ?? null,
-        awayScore: awayScore ?? null,
+        outcome: decision.outcome ?? 'void',
+        gradedAutomatically,
+        ungradable: false,
+        homeScore: typeof scores.home === 'number' ? scores.home : null,
+        awayScore: typeof scores.away === 'number' ? scores.away : null,
+        reason: decision.reason,
     };
 }

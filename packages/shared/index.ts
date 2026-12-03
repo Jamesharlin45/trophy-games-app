@@ -36,6 +36,10 @@ export interface MatchData {
         risk?: 'low' | 'medium' | 'high';
         sources?: string[];
         pick?: string;
+        /** Structured market fields — preferred by the grading engine. */
+        market?: string;
+        selection?: string;
+        line?: number | null;
     };
     odds?: {
         home: number;
@@ -78,6 +82,9 @@ export interface MatchData {
         }[];
     };
     result?: 'pending' | 'win' | 'lose' | 'draw' | 'void';
+    /** Who settled the pick: automatic engine, AI fallback or an admin. */
+    settledBy?: 'auto' | 'ai' | 'admin';
+    settleReason?: string;
     matchDate?: string; // YYYY-MM-DD for date filtering
     isHistory?: boolean; // manually marked as history by admin
     createdAt?: string;

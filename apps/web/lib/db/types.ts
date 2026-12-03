@@ -27,7 +27,16 @@ export interface MatchRow {
     ai_prediction: AiPrediction | null;
     external_id: string | null;
     details: Record<string, unknown> | null;
+    home_logo?: string | null;
+    away_logo?: string | null;
+    league_logo?: string | null;
+    home_team_id?: number | null;
+    away_team_id?: number | null;
+    league_id?: number | null;
+    settled_by?: 'auto' | 'ai' | 'admin' | null;
+    settle_reason?: string | null;
 }
+
 
 /**
  * The JSON shape the web API routes return for matches. Same field names as
@@ -51,10 +60,13 @@ export type SaveAIPredictionInput = Omit<AiPrediction, 'generatedAt'>;
 export interface MatchUpdateFields {
     league?: string;
     leagueLogo?: string;
+    leagueId?: number | null;
     homeTeam?: string;
     homeTeamLogo?: string;
+    homeTeamId?: number | null;
     awayTeam?: string;
     awayTeamLogo?: string;
+    awayTeamId?: number | null;
     country?: string;
     countryFlag?: string;
     timestamp?: string;
@@ -109,6 +121,9 @@ export interface CreateMatchInput {
     leagueLogo?: string;
     homeTeamLogo?: string;
     awayTeamLogo?: string;
+    leagueId?: number | null;
+    homeTeamId?: number | null;
+    awayTeamId?: number | null;
     country?: string;
     countryFlag?: string;
     matchType?: MatchTier;

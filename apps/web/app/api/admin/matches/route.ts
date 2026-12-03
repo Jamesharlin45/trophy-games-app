@@ -3,6 +3,7 @@ import { nowIso } from '@/lib/db/dates';
 import { createDb } from '@/lib/db/client';
 import { createMatch, deleteMatch, getAll, getById, updateMatch } from '@/lib/db/matches';
 import type { AiPrediction, MatchUpdateFields } from '@/lib/db/types';
+import { resolveLogosForMatch } from '@/lib/db/logos';
 
 export const dynamic = 'force-dynamic';
 
@@ -115,6 +116,25 @@ export async function POST(req: Request) {
         const statusText = readString(status) || 'Scheduled';
         const scoreText = readString(score) || '0-0';
 
+        // Manual rows without ids resolve logos from stored fixtures of that
+        // date (exact single match only), then the name cache / API budget.
+        const logos = await resolveLogosForMatch(db, {
+            homeTeam: homeTeamText,
+            awayTeam: awayTeamText,
+            league: leagueText,
+            date: timestampText.slice(0, 10),
+            fixtureId,
+            homeLogo: readString(homeTeamLogo),
+            awayLogo: readString(awayTeamLogo),
+            leagueLogo: readString(leagueLogo),
+            homeTeamId: Number(body.homeTeamId) || null,
+            awayTeamId: Number(body.awayTeamId) || null,
+            leagueId: Number(body.leagueId) || null,
+        });
+        const resolvedLeagueLogo = logos.values.leagueLogo || undefined;
+        const resolvedHomeLogo = logos.values.homeLogo || undefined;
+        const resolvedAwayLogo = logos.values.awayLogo || undefined;
+
         const fields: MatchUpdateFields = {
             homeTeam: homeTeamText,
             awayTeam: awayTeamText,
@@ -125,9 +145,12 @@ export async function POST(req: Request) {
             homeScore: homeScore != null ? Number(homeScore) : undefined,
             awayScore: awayScore != null ? Number(awayScore) : undefined,
             matchType: readString(matchType) ? (readString(matchType) as MatchUpdateFields['matchType']) : 'unassigned',
-            leagueLogo: readString(leagueLogo) || undefined,
-            homeTeamLogo: readString(homeTeamLogo) || undefined,
-            awayTeamLogo: readString(awayTeamLogo) || undefined,
+            leagueLogo: resolvedLeagueLogo,
+            homeTeamLogo: resolvedHomeLogo,
+            awayTeamLogo: resolvedAwayLogo,
+            leagueId: logos.values.leagueId ?? null,
+            homeTeamId: logos.values.homeTeamId ?? null,
+            awayTeamId: logos.values.awayTeamId ?? null,
             country: readString(country) || undefined,
             countryFlag: readString(countryFlag) || undefined,
             isTrending: isTrending === true,
@@ -162,6 +185,9 @@ export async function POST(req: Request) {
             leagueLogo: fields.leagueLogo,
             homeTeamLogo: fields.homeTeamLogo,
             awayTeamLogo: fields.awayTeamLogo,
+            leagueId: fields.leagueId,
+            homeTeamId: fields.homeTeamId,
+            awayTeamId: fields.awayTeamId,
             country: fields.country,
             countryFlag: fields.countryFlag,
             isTrending: fields.isTrending,
@@ -293,6 +319,25 @@ export async function PUT(req: Request) {
                 };
             }
         }
+
+        // A picked fixture supplies logos in the form; any gap is filled from
+        // stored fixtures / the name cache before saving.
+        const stored = await getById(db, matchId);
+        const logos = await resolveLogosForMatch(db, {
+            homeTeam: updates.homeTeam ?? stored?.homeTeam ?? '',
+            awayTeam: updates.awayTeam ?? stored?.awayTeam ?? '',
+            league: updates.league ?? stored?.league ?? '',
+            date: (updates.timestamp ?? stored?.timestamp ?? '').slice(0, 10),
+            homeLogo: updates.homeTeamLogo ?? (typeof stored?.homeTeamLogo === 'string' ? stored.homeTeamLogo : ''),
+            awayLogo: updates.awayTeamLogo ?? (typeof stored?.awayTeamLogo === 'string' ? stored.awayTeamLogo : ''),
+            leagueLogo: updates.leagueLogo ?? (typeof stored?.leagueLogo === 'string' ? stored.leagueLogo : ''),
+            homeTeamId: typeof stored?.homeTeamId === 'number' ? stored.homeTeamId : null,
+            awayTeamId: typeof stored?.awayTeamId === 'number' ? stored.awayTeamId : null,
+            leagueId: typeof stored?.leagueId === 'number' ? stored.leagueId : null,
+        });
+        if (logos.values.homeLogo) updates.homeTeamLogo = logos.values.homeLogo;
+        if (logos.values.awayLogo) updates.awayTeamLogo = logos.values.awayLogo;
+        if (logos.values.leagueLogo) updates.leagueLogo = logos.values.leagueLogo;
 
         await updateMatch(db, matchId, updates);
 

@@ -52,16 +52,34 @@ export interface QueryCall {
     filters: Array<{ column: string; op: string; value: unknown }>;
 }
 
+export interface ForeignKey {
+    table: string;
+    column: string;
+    parentTable: string;
+    parentColumn: string;
+    constraint: string;
+}
+
+export interface FailureDetail {
+    message: string;
+    code?: string;
+    constraint?: string;
+}
+
 export interface FakeDb {
     client: SupabaseClient;
     rows: (table: string) => Row[];
     calls: () => QueryCall[];
-    failOn: (table: string, mode: QueryCall['mode'], message: string) => void;
+    failOn: (table: string, mode: QueryCall['mode'], message: string | FailureDetail) => void;
+}
+
+export interface FakeDbOptions {
+    foreignKeys?: ForeignKey[];
 }
 
 interface Result {
     data: Row[] | Row | null;
-    error: { message: string; code?: string } | null;
+    error: { message: string; code?: string; details?: string; constraint?: string } | null;
     count?: number;
 }
 
@@ -217,8 +235,9 @@ class FakeQuery implements PromiseLike<Result> {
         private readonly mode: QueryCall['mode'],
         private readonly call: QueryCall,
         private readonly values: Row | null,
-        private readonly failure: string | null,
+        private readonly failure: FailureDetail | null,
         private readonly onResult?: (result: Result) => void,
+        private readonly foreignKeys: readonly ForeignKey[] = [],
     ) {}
 
     private addFilter(column: string, op: string, value: unknown, negate = false): this {
@@ -252,11 +271,21 @@ class FakeQuery implements PromiseLike<Result> {
 
     private execute(): Result {
         if (this.failure) {
-            const result: Result = { data: null, error: { message: this.failure } };
+            const result: Result = { data: null, error: { ...this.failure, message: this.failure.message } };
             this.onResult?.(result);
             return result;
         }
         for (const filter of this.filters) {
+            // PostgREST rejects Date objects in every filter, not only in
+            // timestamptz columns.
+            if (filter.value instanceof Date) {
+                const result: Result = {
+                    data: null,
+                    error: { message: 'invalid input syntax: Date object in filter', code: '22P02' },
+                };
+                this.onResult?.(result);
+                return result;
+            }
             const columns = TIMESTAMPTZ_COLUMNS[this.table];
             if (!columns || !columns.has(filter.column)) continue;
             const error = timestampValueError(filter.value);
@@ -307,6 +336,26 @@ class FakeQuery implements PromiseLike<Result> {
                 result = { data: matched, error: null, count: matched.length };
             } else if (this.mode === 'delete') {
                 const removed = new Set(matched.map((row) => row.id));
+                for (const fk of this.foreignKeys) {
+                    if (fk.parentTable !== this.table || removed.size === 0) continue;
+                    const childRows = this.store[fk.table] ?? [];
+                    const blocking = childRows.find((child) =>
+                        removed.has(child[fk.column]) && child[fk.column] !== null && child[fk.column] !== undefined,
+                    );
+                    if (blocking) {
+                        const result: Result = {
+                            data: null,
+                            error: {
+                                message: `update or delete on table "${this.table}" violates foreign key constraint "${fk.constraint}" on table "${fk.table}"`,
+                                code: '23503',
+                                details: `Key (${fk.parentColumn}) is still referenced from table "${fk.table}"`,
+                                constraint: fk.constraint,
+                            },
+                        };
+                        this.onResult?.(result);
+                        return result;
+                    }
+                }
                 this.store[this.table] = rows.filter((row) => !removed.has(row.id));
                 result = { data: matched, error: null, count: matched.length };
             } else {
@@ -339,13 +388,13 @@ class FakeQuery implements PromiseLike<Result> {
     }
 }
 
-export function createFakeDb(initial: Tables = {}): FakeDb {
+export function createFakeDb(initial: Tables = {}, options: FakeDbOptions = {}): FakeDb {
     const store: Tables = {};
     for (const [table, rows] of Object.entries(initial)) {
         store[table] = rows.map((row) => ({ ...row }));
     }
     const calls: QueryCall[] = [];
-    const failures = new Map<string, string>();
+    const failures = new Map<string, FailureDetail>();
 
     function query(
         table: string,
@@ -356,7 +405,7 @@ export function createFakeDb(initial: Tables = {}): FakeDb {
         const call: QueryCall = { table, mode, filters: [] };
         calls.push(call);
         const failure = failures.get(`${table}.${mode}`) ?? null;
-        return new FakeQuery(table, store, mode, call, values, failure, onResult);
+        return new FakeQuery(table, store, mode, call, values, failure, onResult, options.foreignKeys ?? []);
     }
 
     const client = {
@@ -379,6 +428,8 @@ export function createFakeDb(initial: Tables = {}): FakeDb {
         client,
         rows: (table: string) => store[table] ?? [],
         calls: () => calls,
-        failOn: (table, mode, message) => { failures.set(`${table}.${mode}`, message); },
+        failOn: (table, mode, message) => {
+            failures.set(`${table}.${mode}`, typeof message === 'string' ? { message } : message);
+        },
     };
 }

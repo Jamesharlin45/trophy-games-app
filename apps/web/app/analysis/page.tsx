@@ -21,6 +21,12 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
+interface LogoSet {
+  leagueLogo?: string;
+  homeTeamLogo?: string;
+  awayTeamLogo?: string;
+}
+
 interface MatchRecommendation {
   matchId: string;
   homeTeam: string;
@@ -36,6 +42,13 @@ interface MatchRecommendation {
   risk?: 'low' | 'medium' | 'high';
   sources?: string[];
   pick?: string;
+  market?: string;
+  selection?: string;
+  line?: number | null;
+  pickReason?: string;
+  leagueLogo?: string;
+  homeTeamLogo?: string;
+  awayTeamLogo?: string;
 }
 
 type Tier = 'free' | 'vip' | 'paid';
@@ -68,11 +81,18 @@ interface RunProgress {
   analysed: number;
 }
 
+interface NoPickEntry {
+  matchId: string;
+  reason: string;
+}
+
 interface RunReport {
   state: 'running' | 'complete';
   total: number;
   analysed: number;
   errors: string[];
+  /** Matches where the analyst/verifier produced no gradeable pick. */
+  noPicks: NoPickEntry[];
   /** Candidates excluded because they had already started. */
   excludedStarted: number;
   /** Candidates skipped because they already had stored proposals (no rerun). */
@@ -91,6 +111,10 @@ interface ProposedPick {
   tier: 'vip' | 'paid' | 'free';
   confidence?: number;
   suggestedBet: string;
+  market?: string;
+  selection?: string;
+  line?: number | null;
+  pickReason?: string;
 }
 
 interface RunAnalysisResponse {
@@ -98,6 +122,7 @@ interface RunAnalysisResponse {
   total: number;
   analysed: number;
   errors: string[];
+  noPicks?: NoPickEntry[];
   excludedStarted?: number;
   skipped?: number;
   deepseekCalls?: number;
@@ -110,6 +135,9 @@ interface PublishReportEntry {
   tier: 'free' | 'vip' | 'paid';
   status: 'published' | 'skipped' | 'failed';
   reason?: string;
+  market?: string;
+  selection?: string;
+  line?: number | null;
 }
 
 interface TierCounts {
@@ -220,17 +248,58 @@ const riskConfig = {
   high: { color: 'text-red-600 bg-red-50 dark:bg-red-500/10 border-red-200' },
 };
 
+/** Readable market badge for new structured picks; legacy rows return null
+ *  and keep showing their free-text pick. */
+function marketLabel(market?: string, selection?: string, line?: number | null): string | null {
+  if (!market) return null;
+  const name = market.replace(/_/g, ' ');
+  const side = selection ? selection.replace(/_/g, ' ') : '';
+  const lineText = line !== null && line !== undefined ? ` ${line}` : '';
+  return `${name}${side ? ` · ${side}` : ''}${lineText}`.trim();
+}
+
 interface RecommendationCardProps {
   rec: MatchRecommendation;
   isSelected: boolean;
   onToggle: () => void;
+  logos?: LogoSet;
 }
 
-function RecommendationCard({ rec, isSelected, onToggle }: RecommendationCardProps) {
+/** Crest with a neutral initial fallback when the image is missing. */
+function Crest({ src, name, className }: { src?: string; name: string; className?: string }) {
+  if (!src) {
+    return (
+      <span
+        className={cn(
+          'inline-flex items-center justify-center rounded-full bg-zinc-200 text-zinc-500 font-bold uppercase dark:bg-zinc-700 dark:text-zinc-300',
+          className,
+        )}
+        title={name}
+      >
+        {name.slice(0, 2)}
+      </span>
+    );
+  }
+  return (
+    <span
+      role="img"
+      aria-label={`${name} crest`}
+      title={name}
+      className={cn('inline-block bg-contain bg-center bg-no-repeat', className)}
+      style={{ backgroundImage: `url("${src.replace(/"/g, '%22')}")` }}
+    />
+  );
+}
+
+function RecommendationCard({ rec, isSelected, onToggle, logos }: RecommendationCardProps) {
   const [expanded, setExpanded] = useState(false);
   const config = typeConfig[rec.recommendedType];
   const riskLevel = rec.risk ?? rec.riskLevel ?? 'medium';
   const RiskIcon = riskLevel === 'low' ? Shield : riskLevel === 'medium' ? AlertTriangle : Zap;
+
+  const homeLogo = rec.homeTeamLogo ?? logos?.homeTeamLogo;
+  const awayLogo = rec.awayTeamLogo ?? logos?.awayTeamLogo;
+  const leagueLogo = rec.leagueLogo ?? logos?.leagueLogo;
 
   return (
     <div className={cn(
@@ -258,10 +327,15 @@ function RecommendationCard({ rec, isSelected, onToggle }: RecommendationCardPro
             <span className={cn("px-2 py-0.5 rounded text-[10px] font-bold text-white", config.color)}>
               {config.label}
             </span>
+            <Crest src={leagueLogo} name={rec.league} className="h-4 w-4 rounded-sm" />
             <span className="text-xs text-zinc-400">{rec.league}</span>
           </div>
-          <h4 className="text-sm font-bold text-zinc-900 dark:text-zinc-50 truncate">
-            {rec.homeTeam} vs {rec.awayTeam}
+          <h4 className="text-sm font-bold text-zinc-900 dark:text-zinc-50 truncate flex items-center gap-1.5">
+            <Crest src={homeLogo} name={rec.homeTeam} className="h-5 w-5 shrink-0" />
+            <span className="truncate">{rec.homeTeam}</span>
+            <span className="text-zinc-400 font-normal">vs</span>
+            <Crest src={awayLogo} name={rec.awayTeam} className="h-5 w-5 shrink-0" />
+            <span className="truncate">{rec.awayTeam}</span>
           </h4>
           <p className="text-xs text-zinc-500 mt-0.5">
             {new Date(rec.timestamp).toLocaleString()}
@@ -282,6 +356,11 @@ function RecommendationCard({ rec, isSelected, onToggle }: RecommendationCardPro
         <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 px-2 py-1 rounded">
           {rec.pick ?? rec.suggestedBet}
         </span>
+        {marketLabel(rec.market, rec.selection, rec.line) && (
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/20 px-2 py-1 rounded">
+            {marketLabel(rec.market, rec.selection, rec.line)}
+          </span>
+        )}
         <button
           onClick={() => setExpanded(!expanded)}
           className="text-xs text-zinc-400 hover:text-zinc-600 flex items-center gap-1"
@@ -293,6 +372,12 @@ function RecommendationCard({ rec, isSelected, onToggle }: RecommendationCardPro
 
       {expanded && (
         <div className="mt-3 space-y-2 pt-3 border-t border-zinc-100 dark:border-zinc-800">
+          {rec.pickReason && (
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">Why this pick</p>
+              <p className="text-xs text-zinc-600 dark:text-zinc-400">{rec.pickReason}</p>
+            </div>
+          )}
           <div>
             <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">Reasoning</p>
             <ul className="space-y-1">
@@ -378,6 +463,38 @@ export default function AnalysisPage() {
   const [publishCheck, setPublishCheck] = useState<PublishingCheck | null>(null);
   const [checkLoading, setCheckLoading] = useState(false);
   const [republishing, setRepublishing] = useState(false);
+  const [logosByMatch, setLogosByMatch] = useState<Record<string, LogoSet>>({});
+
+  // Crests are resolved from the stored matches (the analysis payload only
+  // carries names). Keyed by both the external id and the row id so either
+  // shape from the recommendation matches.
+  const fetchLogos = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/matches');
+      if (!res.ok) return;
+      const data = (await res.json()) as Array<{
+        id?: string;
+        _id?: string;
+        homeTeamLogo?: string;
+        awayTeamLogo?: string;
+        leagueLogo?: string;
+      }>;
+      if (!Array.isArray(data)) return;
+      const map: Record<string, LogoSet> = {};
+      for (const match of data) {
+        const logos: LogoSet = {
+          homeTeamLogo: match.homeTeamLogo,
+          awayTeamLogo: match.awayTeamLogo,
+          leagueLogo: match.leagueLogo,
+        };
+        if (match.id) map[match.id] = logos;
+        if (match._id) map[match._id] = logos;
+      }
+      setLogosByMatch(map);
+    } catch (e) {
+      console.error('Failed to fetch match logos:', e);
+    }
+  }, []);
 
   const fetchPublishingCheck = useCallback(async (date: string) => {
     setCheckLoading(true);
@@ -421,9 +538,10 @@ export default function AnalysisPage() {
   useEffect(() => {
     async function initialize() {
       await fetchHistory();
+      await fetchLogos();
     }
     void initialize();
-  }, [fetchHistory]);
+  }, [fetchHistory, fetchLogos]);
 
   useEffect(() => {
     async function initialize() {
@@ -453,6 +571,7 @@ export default function AnalysisPage() {
     let callsMade = 0;
     let excludedStarted = 0;
     let skipped = 0;
+    const noPicks = new Map<string, string>();
 
     try {
       // The endpoint processes at most CHUNK_SIZE matches per request; call
@@ -472,6 +591,7 @@ export default function AnalysisPage() {
         callsMade += data.deepseekCalls ?? 0;
         excludedStarted = Math.max(excludedStarted, data.excludedStarted ?? 0);
         skipped = data.skipped ?? skipped;
+        for (const entry of data.noPicks ?? []) noPicks.set(entry.matchId, entry.reason);
         setRunProgress(progress);
         setRunErrors(data.errors ?? []);
 
@@ -481,6 +601,7 @@ export default function AnalysisPage() {
             total: progress.total,
             analysed: progress.analysed,
             errors: data.errors ?? [],
+            noPicks: [...noPicks].map(([matchId, reason]) => ({ matchId, reason })),
             excludedStarted,
             skipped,
             deepseekCalls: callsMade,
@@ -498,6 +619,7 @@ export default function AnalysisPage() {
       setSuccess(`Done — ${split}. Review the proposed split below and approve manually (nothing is published automatically).`);
       await fetchResultForDate();
       await fetchHistory();
+      await fetchLogos();
     } catch (e) {
       setError(e instanceof RunApiError ? describeApiError(e) : e instanceof Error ? e.message : 'Failed to run analysis');
     } finally {
@@ -587,6 +709,7 @@ export default function AnalysisPage() {
       setSelectedMatches(new Set());
       await fetchResultForDate();
       await fetchPublishingCheck(result.date);
+      await fetchLogos();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to approve');
       await fetchPublishingCheck(result.date);
@@ -622,6 +745,7 @@ export default function AnalysisPage() {
       setSelectedMatches(new Set());
       await fetchResultForDate();
       await fetchPublishingCheck(result.date);
+      await fetchLogos();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to approve');
       await fetchPublishingCheck(result.date);
@@ -913,6 +1037,20 @@ export default function AnalysisPage() {
                 ))}
               </ul>
             )}
+            {publishCheck.lastApprove.report.length > 0 && (
+              <ul className="text-xs text-zinc-600 dark:text-zinc-400 space-y-1">
+                {publishCheck.lastApprove.report.map((entry, index) => {
+                  const label = marketLabel(entry.market, entry.selection, entry.line);
+                  return (
+                    <li key={`${entry.matchId}-report-${index}`}>
+                      {entry.matchId} ({entry.tier}) · {entry.status}
+                      {label ? ` · ${label}` : ''}
+                      {entry.reason ? ` — ${entry.reason}` : ''}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
             {publishCheck.lastApprove.report.length === 0 && (
               <p className="text-xs text-zinc-500 dark:text-zinc-400">No per-match report stored for this date yet.</p>
             )}
@@ -945,6 +1083,7 @@ export default function AnalysisPage() {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <RunStat label="Total candidates" value={runReport.total} />
             <RunStat label="Analysed" value={runReport.analysed} />
+            <RunStat label="No pick" value={runReport.noPicks.length} />
             <RunStat label="DeepSeek calls" value={runReport.deepseekCalls} />
             <RunStat label="Skipped" value={runReport.skipped} />
             {runReport.complete && (
@@ -956,6 +1095,16 @@ export default function AnalysisPage() {
               </>
             )}
           </div>
+          {runReport.noPicks.length > 0 && (
+            <ul className="space-y-1">
+              {runReport.noPicks.map((entry) => (
+                <li key={entry.matchId} className="text-xs text-amber-600 dark:text-amber-400 flex items-start gap-2">
+                  <AlertTriangle size={12} className="shrink-0 mt-0.5" />
+                  {entry.matchId}: {entry.reason}
+                </li>
+              ))}
+            </ul>
+          )}
           {runReport.errors.length > 0 && (
             <ul className="space-y-1">
               {runReport.errors.map((error, i) => (
@@ -1229,6 +1378,7 @@ export default function AnalysisPage() {
                   <RecommendationCard
                     key={`${rec.matchId}-${i}`}
                     rec={rec}
+                    logos={logosByMatch[rec.matchId]}
                     isSelected={selectedMatches.has(rec.matchId)}
                     onToggle={() => toggleMatch(rec.matchId)}
                   />

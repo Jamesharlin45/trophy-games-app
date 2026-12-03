@@ -1,14 +1,41 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import {
+    buildCleanupCsv,
+    CleanupFailure,
     CleanupRequestError,
+    cleanupRowsForBackup,
     deleteOldMatches,
+    type CleanupMode,
     type CleanupScopes,
 } from '@/lib/db/cleanup';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
-/** POST /api/admin/matches/cleanup — preview (dryRun) or delete old matches.
+function scopesOf(body: Record<string, unknown>): CleanupScopes {
+    if (!Array.isArray(body.scopes)) return [];
+    return body.scopes.filter(
+        (scope): scope is CleanupScopes[number] =>
+            scope === 'unpublished' || scope === 'published_finished' || scope === 'published_open',
+    );
+}
+
+function errorResponse(error: unknown): NextResponse {
+    if (error instanceof CleanupRequestError) {
+        return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    if (error instanceof CleanupFailure) {
+        return NextResponse.json({ error: error.message, detail: error.detail }, { status: 500 });
+    }
+    console.error('[Admin Cleanup] Failed:', error instanceof Error ? error.message : 'unknown error');
+    return NextResponse.json(
+        { error: error instanceof Error ? error.message : 'Cleanup failed' },
+        { status: 500 },
+    );
+}
+
+/** POST /api/admin/matches/cleanup — preview, CSV backup or a delete batch.
  * Admin access is enforced by proxy.ts; no token value is ever returned. */
 export async function POST(req: Request) {
     const db = createDb();
@@ -21,30 +48,29 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
     }
 
+    const input = {
+        mode: (body.mode === 'on_date' ? 'on_date' : 'before_date') as CleanupMode,
+        date: String(body.date ?? body.before ?? ''),
+        scopes: scopesOf(body),
+        dryRun: body.dryRun !== false,
+        ...(typeof body.confirm === 'string' ? { confirm: body.confirm } : {}),
+        ...(typeof body.expectedCount === 'number' ? { expectedCount: body.expectedCount } : {}),
+        ...(typeof body.limit === 'number' ? { limit: body.limit } : {}),
+    };
+
     try {
-        const dryRun = body.dryRun !== false;
-        const scopes = Array.isArray(body.scopes)
-            ? (body.scopes.filter(
-                (s): s is CleanupScopes[number] =>
-                    s === 'unpublished' || s === 'published_finished' || s === 'published_open',
-            ) as CleanupScopes)
-            : [];
-        const result = await deleteOldMatches(db, {
-            before: String(body.before ?? ''),
-            scopes,
-            dryRun,
-            ...(typeof body.confirm === 'string' ? { confirm: body.confirm } : {}),
-            ...(typeof body.expectedCount === 'number' ? { expectedCount: body.expectedCount } : {}),
-        });
-        return NextResponse.json(result);
-    } catch (error) {
-        if (error instanceof CleanupRequestError) {
-            return NextResponse.json({ error: error.message }, { status: error.status });
+        if (body.csv === true) {
+            const rows = await cleanupRowsForBackup(db, input);
+            return new NextResponse(buildCleanupCsv(rows), {
+                status: 200,
+                headers: {
+                    'Content-Type': 'text/csv; charset=utf-8',
+                    'Content-Disposition': 'attachment; filename="deleted-matches-backup.csv"',
+                },
+            });
         }
-        console.error('[Admin Cleanup] Failed:', error);
-        return NextResponse.json(
-            { error: error instanceof Error ? error.message : 'Cleanup failed' },
-            { status: 500 },
-        );
+        return NextResponse.json(await deleteOldMatches(db, input));
+    } catch (error) {
+        return errorResponse(error);
     }
 }

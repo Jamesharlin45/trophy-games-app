@@ -3,6 +3,8 @@ import { nowIso } from '@/lib/db/dates';
 import type { LeagueInfo, MatchData } from '@trophy-games/shared';
 import { isUnpublishedPick } from '../match-utils';
 import { createAlert } from './alerts';
+import { deleteMatchRows } from './cleanup';
+import { ensureRowLogos } from './logos';
 import type {
     AiPrediction,
     CreateMatchInput,
@@ -23,6 +25,27 @@ const DETAIL_STRING_KEYS = [
     'country',
     'countryFlag',
 ] as const;
+
+/** Every insert path stores logos in dedicated columns as well as the details
+ * json keys consumed by the mobile app. API-Football ids are stored too so the
+ * standard media URL can always be rebuilt. */
+function logoColumns(input: {
+    leagueLogo?: string;
+    homeTeamLogo?: string;
+    awayTeamLogo?: string;
+    leagueId?: number | null;
+    homeTeamId?: number | null;
+    awayTeamId?: number | null;
+}): Record<string, string | number> {
+    return {
+        ...(input.homeTeamLogo ? { home_logo: input.homeTeamLogo } : {}),
+        ...(input.awayTeamLogo ? { away_logo: input.awayTeamLogo } : {}),
+        ...(input.leagueLogo ? { league_logo: input.leagueLogo } : {}),
+        ...(input.homeTeamId ? { home_team_id: input.homeTeamId } : {}),
+        ...(input.awayTeamId ? { away_team_id: input.awayTeamId } : {}),
+        ...(input.leagueId ? { league_id: input.leagueId } : {}),
+    };
+}
 
 /** Parse the canonical `score` column into the derived home/away score pair.
  * Convex stored homeScore/awayScore as first-class fields; Supabase stores a
@@ -121,12 +144,36 @@ export function utcMatchDate(timestamp: string): string {
 
 export function mapMatch(row: MatchRow): DbMatch {
     // Rich detail fields (homeForm, potentials, h2h, ...) live in `details`
-    // (no dedicated columns) and are mirrored at the top level of the
-    // returned object to match Convex doc shapes.
+    // and are mirrored at the top level. Logo columns are authoritative, with
+    // the old details keys as a fallback for databases created earlier.
     const details: Record<string, unknown> = { ...(row.details ?? {}) };
+    const detailString = (key: string): string => {
+        const value = details[key];
+        return typeof value === 'string' ? value : '';
+    };
+    const homeTeamLogo = row.home_logo || detailString('homeTeamLogo');
+    const awayTeamLogo = row.away_logo || detailString('awayTeamLogo');
+    const leagueLogo = row.league_logo || detailString('leagueLogo');
+    if (homeTeamLogo) details.homeTeamLogo = homeTeamLogo;
+    if (awayTeamLogo) details.awayTeamLogo = awayTeamLogo;
+    if (leagueLogo) details.leagueLogo = leagueLogo;
+    const homeTeamId = row.home_team_id ?? (typeof details.homeTeamId === 'number' ? details.homeTeamId : undefined);
+    const awayTeamId = row.away_team_id ?? (typeof details.awayTeamId === 'number' ? details.awayTeamId : undefined);
+    const leagueId = row.league_id ?? (typeof details.leagueId === 'number' ? details.leagueId : undefined);
+    if (homeTeamId) details.homeTeamId = homeTeamId;
+    if (awayTeamId) details.awayTeamId = awayTeamId;
+    if (leagueId) details.leagueId = leagueId;
     const parsedScore = parseScore(row.score);
     return {
         id: row.external_id ?? row.id,
+        settledBy: row.settled_by ?? undefined,
+        settleReason: row.settle_reason ?? undefined,
+        homeTeamLogo: homeTeamLogo || undefined,
+        awayTeamLogo: awayTeamLogo || undefined,
+        leagueLogo: leagueLogo || undefined,
+        homeTeamId: homeTeamId ?? undefined,
+        awayTeamId: awayTeamId ?? undefined,
+        leagueId: leagueId ?? undefined,
         _id: row.id,
         homeTeam: strOrEmpty(row.home_team),
         awayTeam: strOrEmpty(row.away_team),
@@ -399,13 +446,39 @@ export async function updateMatch(db: SupabaseClient, matchId: string, edits: Ma
         dbUpdates.match_date = trimmed === '' ? null : trimmed;
     }
 
-    // Logo / country fields have no columns — they live in `details`.
+    // Logo / country fields live in `details`; logos and API ids are also
+    // mirrored to dedicated columns so the mobile endpoints and backfill can
+    // use them without parsing json.
     for (const key of DETAIL_STRING_KEYS) {
         const value = edits[key];
         if (value === undefined) continue;
         const trimmed = value.trim();
         if (trimmed === '') delete details[key];
         else details[key] = trimmed;
+    }
+    if (edits.homeTeamLogo !== undefined) {
+        const value = edits.homeTeamLogo.trim();
+        dbUpdates.home_logo = value === '' ? null : value;
+    }
+    if (edits.awayTeamLogo !== undefined) {
+        const value = edits.awayTeamLogo.trim();
+        dbUpdates.away_logo = value === '' ? null : value;
+    }
+    if (edits.leagueLogo !== undefined) {
+        const value = edits.leagueLogo.trim();
+        dbUpdates.league_logo = value === '' ? null : value;
+    }
+    if (edits.homeTeamId !== undefined) {
+        if (edits.homeTeamId === null) delete details.homeTeamId;
+        else { dbUpdates.home_team_id = edits.homeTeamId; details.homeTeamId = edits.homeTeamId; }
+    }
+    if (edits.awayTeamId !== undefined) {
+        if (edits.awayTeamId === null) delete details.awayTeamId;
+        else { dbUpdates.away_team_id = edits.awayTeamId; details.awayTeamId = edits.awayTeamId; }
+    }
+    if (edits.leagueId !== undefined) {
+        if (edits.leagueId === null) delete details.leagueId;
+        else { dbUpdates.league_id = edits.leagueId; details.leagueId = edits.leagueId; }
     }
 
     // Scores: the Supabase schema stores the canonical `score` string;
@@ -446,6 +519,12 @@ export async function updateMatch(db: SupabaseClient, matchId: string, edits: Ma
             reasoning: ai.reasoning.map((line: string) => line.trim()).filter((line: string) => line.length > 0),
             generatedAt: ai.generatedAt || nowIso(),
             ...(ai.suggestedBet ? { suggestedBet: ai.suggestedBet.trim() } : {}),
+            ...(ai.risk ? { risk: ai.risk } : {}),
+            ...(ai.sources && ai.sources.length > 0 ? { sources: ai.sources } : {}),
+            ...(ai.pick ? { pick: ai.pick } : {}),
+            ...(ai.market ? { market: ai.market } : {}),
+            ...(ai.selection ? { selection: ai.selection } : {}),
+            ...(ai.line !== undefined ? { line: ai.line } : {}),
         };
     }
 
@@ -489,6 +568,9 @@ export async function createMatch(db: SupabaseClient, match: CreateMatchInput): 
     for (const key of DETAIL_STRING_KEYS) {
         if (match[key] !== undefined) details[key] = match[key];
     }
+    if (match.leagueId) details.leagueId = match.leagueId;
+    if (match.homeTeamId) details.homeTeamId = match.homeTeamId;
+    if (match.awayTeamId) details.awayTeamId = match.awayTeamId;
     const { error } = await db
         .from('matches')
         .insert({
@@ -505,10 +587,23 @@ export async function createMatch(db: SupabaseClient, match: CreateMatchInput): 
             odds: match.odds ?? null,
             ai_prediction: match.aiPrediction ?? null,
             is_history: false,
+            ...logoColumns(match),
             details: Object.keys(details).length > 0 ? details : null,
         })
         .select('id');
     if (error) throw new Error(error.message);
+
+    // Fill any logo the caller did not supply from stored fixtures / the
+    // budget-guarded cache. A resolution failure never blocks creation.
+    try {
+        const inserted = await getById(db, match.id);
+        if (inserted) {
+            const { data: raw } = await db.from('matches').select('*').eq('id', inserted._id).maybeSingle();
+            if (raw) await ensureRowLogos(db, raw as MatchRow);
+        }
+    } catch {
+        // The next backfill or results sync will fill the gap.
+    }
 
     // Port of Convex matches.create: inserting a match with a tip tier also
     // fires the corresponding "New ... Tip" alert and pushes to every
@@ -552,8 +647,9 @@ async function fireCreateAlerts(db: SupabaseClient, match: CreateMatchInput): Pr
 export async function deleteMatch(db: SupabaseClient, matchId: string): Promise<{ success: true }> {
     const existing = await getById(db, matchId);
     if (!existing) throw new Error(`Match with id ${matchId} not found`);
-    const { error } = await db.from('matches').delete().eq('id', existing._id);
-    if (error) throw new Error(`Failed to delete match ${matchId}: ${error.message}`);
+    // Same child-first, verified primitive as the bulk cleanup card and the
+    // "Delete selected" action, so a single delete can never leave orphans.
+    await deleteMatchRows(db, [existing._id], [existing.id]);
     return { success: true };
 }
 
@@ -686,9 +782,13 @@ export async function saveAll(db: SupabaseClient, matches: MatchData[], leagues:
         for (const key of DETAIL_STRING_KEYS) {
             if (m[key] !== undefined) detailUpdates[key] = m[key];
         }
+        if (m.leagueId) detailUpdates.leagueId = m.leagueId;
+        if (m.homeTeamId) detailUpdates.homeTeamId = m.homeTeamId;
+        if (m.awayTeamId) detailUpdates.awayTeamId = m.awayTeamId;
         if (Object.keys(detailUpdates).length > 0) {
             updates.details = { ...(existing?.details ?? {}), ...detailUpdates };
         }
+        Object.assign(updates, logoColumns(m));
 
         if (existing) {
             const { error } = await db.from('matches').update(updates).eq('id', existing._id);
@@ -750,6 +850,9 @@ async function insertProxyMatch(db: SupabaseClient, match: ProxyMatchInput, forc
     for (const key of DETAIL_STRING_KEYS) {
         if (match[key] !== undefined) details[key] = match[key];
     }
+    if (match.leagueId) details.leagueId = match.leagueId;
+    if (match.homeTeamId) details.homeTeamId = match.homeTeamId;
+    if (match.awayTeamId) details.awayTeamId = match.awayTeamId;
     const { data } = await db
         .from('matches')
         .insert({
@@ -765,10 +868,23 @@ async function insertProxyMatch(db: SupabaseClient, match: ProxyMatchInput, forc
             trending: match.isTrending ?? null,
             odds: match.odds ?? null,
             is_history: false,
+            ...logoColumns(match),
             details: Object.keys(details).length > 0 ? details : null,
         })
         .select('*')
         .single();
     if (!data) throw new Error(`Failed to upsert match ${match.id}`);
-    return mapMatch(data as MatchRow);
+
+    const inserted = data as MatchRow;
+    try {
+        const values = await ensureRowLogos(db, inserted);
+        return mapMatch({
+            ...inserted,
+            home_logo: inserted.home_logo || values.homeLogo || null,
+            away_logo: inserted.away_logo || values.awayLogo || null,
+            league_logo: inserted.league_logo || values.leagueLogo || null,
+        });
+    } catch {
+        return mapMatch(inserted);
+    }
 }

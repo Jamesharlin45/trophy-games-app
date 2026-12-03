@@ -15,6 +15,7 @@ import { nowIso } from '@/lib/db/dates';
 import { fetchFixturesDetailed, type ApiFootballFixture } from './api-football';
 import { createDb } from './db/client';
 import type { MatchRow } from './db/types';
+import { cacheLogoByName } from './db/logos';
 
 export interface FixturesSyncSummary {
     /** The date range this run covers (today + the next days). */
@@ -76,10 +77,20 @@ interface NewMatchRow {
     tier: 'unassigned';
     is_history: false;
     match_date: string | null;
+    home_logo: string;
+    away_logo: string;
+    league_logo: string;
+    home_team_id: number | null;
+    away_team_id: number | null;
+    league_id: number | null;
+    details: Record<string, unknown>;
 }
 
 function newMatchRow(fixture: ApiFootballFixture): NewMatchRow {
     const date = fixture.date.trim();
+    const homeLogo = fixture.homeTeam.logo || `https://media.api-sports.io/football/teams/${fixture.homeTeam.id}.png`;
+    const awayLogo = fixture.awayTeam.logo || `https://media.api-sports.io/football/teams/${fixture.awayTeam.id}.png`;
+    const leagueLogo = fixture.league.logo || `https://media.api-sports.io/football/leagues/${fixture.league.id}.png`;
     return {
         external_id: externalIdFor(fixture),
         home_team: fixture.homeTeam.name.trim(),
@@ -91,6 +102,20 @@ function newMatchRow(fixture: ApiFootballFixture): NewMatchRow {
         tier: 'unassigned',
         is_history: false,
         match_date: date.length >= 10 ? date.slice(0, 10) : null,
+        home_logo: fixture.homeTeam.id > 0 ? homeLogo : '',
+        away_logo: fixture.awayTeam.id > 0 ? awayLogo : '',
+        league_logo: fixture.league.id > 0 ? leagueLogo : '',
+        home_team_id: fixture.homeTeam.id || null,
+        away_team_id: fixture.awayTeam.id || null,
+        league_id: fixture.league.id || null,
+        details: {
+            ...(fixture.homeTeam.id > 0 ? { homeTeamId: fixture.homeTeam.id } : {}),
+            ...(fixture.awayTeam.id > 0 ? { awayTeamId: fixture.awayTeam.id } : {}),
+            ...(fixture.league.id > 0 ? { leagueId: fixture.league.id } : {}),
+            ...(homeLogo ? { homeTeamLogo: homeLogo } : {}),
+            ...(awayLogo ? { awayTeamLogo: awayLogo } : {}),
+            ...(leagueLogo ? { leagueLogo } : {}),
+        },
     };
 }
 
@@ -169,7 +194,7 @@ export async function syncFixtures(
         for (const batch of chunk(externalIds, 500)) {
             const { data } = await db
                 .from('matches')
-                .select('id, external_id')
+                .select('id, external_id, details, home_logo, away_logo, league_logo')
                 .in('external_id', batch);
             for (const row of data ?? []) {
                 const externalId = row?.external_id;
@@ -193,9 +218,13 @@ export async function syncFixtures(
             newRows.push(newMatchRow(fixture));
         }
         inserted += await insertNewRows(db, newRows);
+        for (const row of newRows) {
+            await cacheLogoByName(db, row.home_team, row.home_logo);
+            await cacheLogoByName(db, row.away_team, row.away_logo);
+        }
 
-        // Update kickoff/status/score of matches we already know. Tier, odds,
-        // aiPrediction, result and isTrending are intentionally untouched.
+        // Update kickoff/status/score/logos of matches we already know. Tier,
+        // odds, aiPrediction, result and isTrending are intentionally untouched.
         for (const fixture of allFixtures) {
             const externalId = externalIdFor(fixture);
             const dbRow = externalId === '' ? undefined : existingById.get(externalId);
@@ -203,9 +232,18 @@ export async function syncFixtures(
             const home = fixture.finalHomeScore ?? fixture.homeScore;
             const away = fixture.finalAwayScore ?? fixture.awayScore;
             const score = home != null && away != null ? `${home}-${away}` : '';
+            const fresh = newMatchRow(fixture);
+            const previousDetails = (dbRow.details ?? {}) as Record<string, unknown>;
             const updates: Record<string, unknown> = {
                 kickoff: fixture.date,
                 status: statusForSync(fixture.status),
+                ...(fresh.home_logo ? { home_logo: fresh.home_logo } : {}),
+                ...(fresh.away_logo ? { away_logo: fresh.away_logo } : {}),
+                ...(fresh.league_logo ? { league_logo: fresh.league_logo } : {}),
+                ...(fresh.home_team_id ? { home_team_id: fresh.home_team_id } : {}),
+                ...(fresh.away_team_id ? { away_team_id: fresh.away_team_id } : {}),
+                ...(fresh.league_id ? { league_id: fresh.league_id } : {}),
+                details: { ...previousDetails, ...fresh.details },
             };
             const matchDate = fixture.date.trim().length >= 10 ? fixture.date.trim().slice(0, 10) : null;
             if (matchDate) updates.match_date = matchDate;
@@ -220,6 +258,8 @@ export async function syncFixtures(
                 errors.push(`Failed to update fixture ${externalId}: ${error.message}`);
                 continue;
             }
+            await cacheLogoByName(db, fixture.homeTeam.name, fresh.home_logo);
+            await cacheLogoByName(db, fixture.awayTeam.name, fresh.away_logo);
             updated += 1;
         }
     }

@@ -2,10 +2,16 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { nowIso, toIso } from '@/lib/db/dates';
 import { fetchFixtureResults, type ApiFootballFixtureResult } from './api-football';
 import type { MatchRow } from './db/types';
+import { gradeMarket, type SettlementOutcome } from './grading';
+import {
+    createSettlementBudget,
+    decideSettlement,
+    settlementUpdates,
+    type SettlementOptions,
+} from './settlement';
 import { fixtureIdFromExternalId } from './match-utils';
 
-/** Result of grading one pick from its market and the 90-minute score. */
-export type SettlementOutcome = 'won' | 'lost' | 'void';
+export type { SettlementOutcome } from './grading';
 
 /** Fixtures whose picks are settled: full time, after extra time, or on
  * penalties. The score used for grading is always the 90-minute score. */
@@ -20,42 +26,17 @@ export const SETTLE_AFTER_MS = 3 * 60 * 60 * 1000;
 /** API-Football accepts at most 20 ids per request. */
 const MAX_IDS_PER_REQUEST = 20;
 
-function normalizeMarket(market: string): string {
-    return market.trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
 /**
  * Grade a pick from its market and the 90-minute score.
  * Returns null when the market is not one the app can grade.
+ * @deprecated use `gradePickDetailed` from lib/grading for structured fields.
  */
 export function gradePick(
     market: string,
     homeScore: number,
     awayScore: number,
 ): SettlementOutcome | null {
-    const normalized = normalizeMarket(market);
-    const total = homeScore + awayScore;
-
-    switch (normalized) {
-        case 'home win':
-            return homeScore > awayScore ? 'won' : 'lost';
-        case 'away win':
-            return awayScore > homeScore ? 'won' : 'lost';
-        case 'draw':
-            return homeScore === awayScore ? 'won' : 'lost';
-        case 'double chance 1x':
-            return homeScore >= awayScore ? 'won' : 'lost';
-        case 'double chance x2':
-            return awayScore >= homeScore ? 'won' : 'lost';
-        case 'over 2.5 goals':
-            return total > 2.5 ? 'won' : 'lost';
-        case 'under 2.5 goals':
-            return total < 2.5 ? 'won' : 'lost';
-        case 'both teams to score':
-            return homeScore > 0 && awayScore > 0 ? 'won' : 'lost';
-        default:
-            return null;
-    }
+    return gradeMarket(market, { home: homeScore, away: awayScore });
 }
 
 /** One settled match, as reported to the caller. */
@@ -78,9 +59,13 @@ export interface SettleMatchesResult {
     won: number;
     lost: number;
     void: number;
+    /** Picks settled by the DeepSeek fallback (included in `settled`). */
+    aiSettled: number;
     /** Picks left for a later run (unfinished, missing fixture, bad market). */
     skipped: number;
     errors: string[];
+    /** Up to 10 picks left pending, with a safe reason. */
+    pending: Array<{ externalId: string; market: string; reason: string }>;
     matches: SettledMatch[];
 }
 
@@ -91,22 +76,31 @@ function chunk<T>(items: T[], size: number): T[][] {
     return out;
 }
 
-
 /**
  * Settle finished `af-*` picks.
  *
  * Finds matches with an external id starting `af-`, not in history, whose
  * kickoff is more than 3 hours ago; fetches their fixtures from API-Football
  * in batches of 20; and for FT/AET/PEN fixtures stores the status and the
- * 90-minute score, grades the pick from its market, and sets `is_history`.
+ * 90-minute score, grades the pick with the shared pipeline (engine, then
+ * DeepSeek fallback) and sets `is_history`.
+ *
  * Postponed/cancelled/abandoned fixtures are voided. Unfinished fixtures are
- * left untouched for the next run. Only unsettled matches are selected, so
- * the routine is idempotent.
+ * left untouched for the next run. Rows settled by an admin are never
+ * overwritten. Only unsettled matches are selected, so the routine is
+ * idempotent.
  */
-export async function settleMatches(db: SupabaseClient): Promise<SettleMatchesResult> {
+export async function settleMatches(
+    db: SupabaseClient,
+    options: SettlementOptions = {},
+): Promise<SettleMatchesResult> {
     const errors: string[] = [];
+    const pending: SettleMatchesResult['pending'] = [];
     const settled: SettledMatch[] = [];
     let skipped = 0;
+    let aiSettled = 0;
+    const budget = options.budget ?? createSettlementBudget(15);
+    const runOptions: SettlementOptions = { mode: 'auto', ...options, budget };
 
     const cutoff = toIso(Date.now() - SETTLE_AFTER_MS);
     const { data, error } = await db
@@ -123,12 +117,19 @@ export async function settleMatches(db: SupabaseClient): Promise<SettleMatchesRe
     const rows = (data ?? []) as MatchRow[];
     const candidates = rows.length;
     if (candidates === 0) {
-        return { candidates: 0, fetched: 0, settled: 0, won: 0, lost: 0, void: 0, skipped: 0, errors, matches: settled };
+        return {
+            candidates: 0, fetched: 0, settled: 0, won: 0, lost: 0, void: 0,
+            aiSettled: 0, skipped: 0, errors, pending, matches: settled,
+        };
     }
 
     // Fetch all fixtures, 20 ids per request.
     const idToRow = new Map<number, MatchRow>();
     for (const row of rows) {
+        if (row.settled_by === 'admin' && !options.force) {
+            skipped += 1;
+            continue;
+        }
         const id = fixtureIdFromExternalId(row.external_id);
         if (id === null) {
             skipped += 1;
@@ -170,51 +171,25 @@ export async function settleMatches(db: SupabaseClient): Promise<SettleMatchesRe
             continue;
         }
 
-        const market = row.ai_prediction?.suggestedBet;
-        if (!market) {
+        const market = row.ai_prediction?.suggestedBet ?? row.ai_prediction?.pick ?? '';
+        const scores = {
+            home: fixture.homeScore,
+            away: fixture.awayScore,
+            htHome: null,
+            htAway: null,
+        };
+        const decision = await decideSettlement(row, scores, isVoid
+            ? { ...runOptions, voidReason: status }
+            : runOptions);
+        const updates = settlementUpdates(row, decision, scores, { now });
+        if (!updates) {
             skipped += 1;
-            errors.push(`${row.external_id}: pick has no market to grade`);
+            errors.push(`${row.external_id}: ${decision.reason}`);
+            if (pending.length < 10) pending.push({ externalId: row.external_id ?? row.id, market: market || '(no market)', reason: decision.reason });
             continue;
         }
 
-        let outcome: SettlementOutcome;
-        if (isVoid) {
-            outcome = 'void';
-        } else {
-            if (fixture.homeScore === null || fixture.awayScore === null) {
-                skipped += 1;
-                errors.push(`${row.external_id}: finished fixture has no 90-minute score`);
-                continue;
-            }
-            const graded = gradePick(market, fixture.homeScore, fixture.awayScore);
-            if (!graded) {
-                skipped += 1;
-                errors.push(`${row.external_id}: market "${market}" cannot be graded`);
-                continue;
-            }
-            outcome = graded;
-        }
-
-        const updates: Record<string, unknown> = {
-            status,
-            is_history: true,
-            // 'void' is a valid result; the full settlement also lives in
-            // details so the history endpoint can exclude it.
-            result: outcome === 'won' ? 'win' : outcome === 'lost' ? 'lose' : 'void',
-            details: {
-                ...(row.details ?? {}),
-                settlement: {
-                    outcome,
-                    market,
-                    homeScore: fixture.homeScore,
-                    awayScore: fixture.awayScore,
-                    finalHomeScore: fixture.finalHomeScore,
-                    finalAwayScore: fixture.finalAwayScore,
-                    status,
-                    settledAt: now,
-                },
-            },
-        };
+        updates.status = status;
         // Display the final score (extra time included, penalties excluded);
         // grading above used the 90-minute score.
         if (fixture.finalHomeScore !== null && fixture.finalAwayScore !== null) {
@@ -229,10 +204,11 @@ export async function settleMatches(db: SupabaseClient): Promise<SettleMatchesRe
             continue;
         }
 
+        if (decision.source === 'ai') aiSettled += 1;
         settled.push({
             externalId: row.external_id ?? row.id,
-            market,
-            outcome,
+            market: decision.market || market,
+            outcome: decision.outcome ?? 'void',
             homeScore: fixture.homeScore,
             awayScore: fixture.awayScore,
             status,
@@ -246,8 +222,10 @@ export async function settleMatches(db: SupabaseClient): Promise<SettleMatchesRe
         won: settled.filter((m) => m.outcome === 'won').length,
         lost: settled.filter((m) => m.outcome === 'lost').length,
         void: settled.filter((m) => m.outcome === 'void').length,
+        aiSettled,
         skipped,
         errors,
+        pending,
         matches: settled,
     };
 }
