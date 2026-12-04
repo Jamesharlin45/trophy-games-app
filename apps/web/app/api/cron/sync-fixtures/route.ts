@@ -24,7 +24,9 @@ export async function GET(req: Request) {
         );
     } catch (error) {
         console.error('[Cron Sync Fixtures] Failed:', error);
-        const message = error instanceof Error ? error.message : String(error);
-        return NextResponse.json({ ok: false, error: message, errors: [message] }, { status: 500 });
+        return NextResponse.json(
+            { ok: false, error: 'Fixture sync failed', errors: ['Fixture sync failed'] },
+            { status: 500 },
+        );
     }
 }

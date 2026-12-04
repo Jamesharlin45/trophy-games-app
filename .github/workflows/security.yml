@@ -1,0 +1,41 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan tracked files for credentials
+        run: bash scripts/scan-secrets.sh
+
+  web-checks:
+    name: Web tests, types and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Unit tests
+        working-directory: apps/web
+        run: bun test
+      - name: Type check
+        working-directory: apps/web
+        run: bunx tsc --noEmit
+      - name: Lint
+        working-directory: apps/web
+        run: bun run lint

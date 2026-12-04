@@ -1,6 +1,7 @@
 import { NextResponse, after } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { maybeSyncResultsAfter, syncResults } from '@/lib/sync-results';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
@@ -8,7 +9,9 @@ export const maxDuration = 120;
 // GET /api/admin/sync-results — the "Refresh results" button on the admin
 // Matches page. Forces the run (the opportunistic in-app trigger is throttled
 // to once per 15 minutes; admins expect an immediate refresh).
-export async function GET() {
+export async function GET(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
 

@@ -53,6 +53,6 @@ export async function GET(request: Request) {
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.error('[API App Matches ByTypeAndDate] Error:', message);
-        return NextResponse.json({ error: 'Failed to load matches', details: message }, { status: 500 });
+        return NextResponse.json({ error: 'Failed to load matches', details: 'Internal error' }, { status: 500 });
     }
 }

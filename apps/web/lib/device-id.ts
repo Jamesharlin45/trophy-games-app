@@ -3,9 +3,9 @@
  *
  * The app used to send a package/version string that was identical for every
  * install (e.g. "com.khanblair.trophygames_1.0.0"). New installs send a random
- * per-install UUID. Both shapes are accepted on writes while old app versions
- * are still in the wild; LEGACY_DEVICE_ACCESS controls whether legacy ids get
- * any access in read/verify paths.
+ * per-install UUID. UUIDs are the only writable identity. Legacy ids are kept
+ * for display and historical rows only; LEGACY_DEVICE_ACCESS (default false)
+ * controls whether they still receive access in read/verify paths.
  */
 
 /** Prefix used by every legacy (package/version based) device id. */
@@ -24,12 +24,13 @@ export function isLegacyDeviceId(value: string): boolean {
 }
 
 /**
- * Accept a UUID for new writes, but keep accepting legacy ids so old app
- * versions keep working. Random strings are rejected.
+ * Writes accept UUIDs only. The old package/version ids were shared by every
+ * install, so treating one as an identity lets anyone act as anyone else.
+ * Legacy ids are still recognised for display and historical rows, but they
+ * can no longer create a token, purchase, request, user or device row.
  */
 export function isValidDeviceId(value: string): boolean {
-    const trimmed = value.trim();
-    return isUuid(trimmed) || isLegacyDeviceId(trimmed);
+    return isUuid(value.trim());
 }
 
 /**
@@ -46,12 +47,12 @@ export function getDeviceDisplayCode(value: string): string {
 }
 
 /**
- * Server-side access gate. LEGACY_DEVICE_ACCESS="false" disables access for
- * legacy ids; every other value (including an unset variable) keeps the old
- * behaviour so existing installs are not locked out by accident.
+ * Server-side access gate. Legacy ids are denied unless
+ * LEGACY_DEVICE_ACCESS="true" is set explicitly (only for a temporary,
+ * supervised migration window).
  */
 export function legacyDeviceAccessAllowed(): boolean {
-    return process.env.LEGACY_DEVICE_ACCESS !== 'false';
+    return process.env.LEGACY_DEVICE_ACCESS === 'true';
 }
 
 /** Reason returned by access endpoints when legacy access is disabled. */

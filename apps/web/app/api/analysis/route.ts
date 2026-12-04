@@ -1,11 +1,14 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { getByDate } from '@/lib/db/analysis';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 
 // GET /api/analysis?date=YYYY-MM-DD - Get analysis for a specific date
 export async function GET(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) {
         return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });

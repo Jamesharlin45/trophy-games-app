@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { getAll } from '@/lib/db/analysis';
+import { requireAdmin } from '@/lib/admin-auth';
 
 // GET /api/analysis/history - Get all analysis results
-export async function GET() {
+export async function GET(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) {
         return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });

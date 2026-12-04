@@ -4,6 +4,7 @@ import { createDb } from '@/lib/db/client';
 import { createMatch, deleteMatch, getAll, getById, updateMatch } from '@/lib/db/matches';
 import type { AiPrediction, MatchUpdateFields } from '@/lib/db/types';
 import { resolveLogosForMatch } from '@/lib/db/logos';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,7 +30,9 @@ function readReasoning(value: unknown): string[] | undefined {
 }
 
 // GET — Returns matches from the matches table (single source of truth).
-export async function GET() {
+export async function GET(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
 
@@ -44,6 +47,8 @@ export async function GET() {
 
 // POST — Manually create a match from the admin dashboard.
 export async function POST(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
 
@@ -207,6 +212,8 @@ export async function POST(req: Request) {
 // the payload are sent, so a partial edit leaves the other stored fields
 // (including every aiPrediction field) intact.
 export async function PUT(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
 
@@ -369,6 +376,8 @@ export async function PUT(req: Request) {
 
 // DELETE — Delete a manual match.
 export async function DELETE(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
 

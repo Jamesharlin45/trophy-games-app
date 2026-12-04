@@ -53,7 +53,7 @@ export async function GET(req: Request) {
             {
                 date,
                 error: 'Settlement failed',
-                detail: error instanceof Error ? error.message : String(error),
+                detail: 'Internal error',
                 sync,
                 syncError,
             },

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { LEGACY_DEVICE_PREFIX } from '@/lib/device-id';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,7 +16,9 @@ type TableName = 'access_tokens' | 'purchases' | 'membership_requests' | 'users'
 
 /** GET /api/admin/legacy-stats — how many rows still use shared legacy ids.
  * Admin auth is enforced by the /api/admin matcher in proxy.ts. */
-export async function GET() {
+export async function GET(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
     try {

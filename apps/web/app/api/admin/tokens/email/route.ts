@@ -11,6 +11,7 @@ import {
     sendDueEmails,
 } from '@/lib/db/email-outbox';
 import { redactSmtpSecrets } from '@/lib/email-diagnostics';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -24,6 +25,8 @@ interface AccessTokenRow {
  * The address is supplied by the admin (prefilled from the request or the
  * purchase). The token value is never logged. */
 export async function POST(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
 

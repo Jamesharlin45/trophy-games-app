@@ -2,11 +2,14 @@ import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { getAll } from '@/lib/db/matches';
 import { saveAIPrediction } from '@/lib/db/matches';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 
 // GET /api/admin/predictions — List matches with their current predictions
-export async function GET() {
+export async function GET(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
 
@@ -21,6 +24,8 @@ export async function GET() {
 
 // POST /api/admin/predictions — Save a manual prediction for a match
 export async function POST(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
 

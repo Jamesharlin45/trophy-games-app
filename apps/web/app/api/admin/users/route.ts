@@ -2,10 +2,13 @@ import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { blockUser, clearFailedAttempts, getAllUsers, unblockUser } from '@/lib/db/users';
 import type { TokenType } from '@/lib/db/tokens';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json([]);
     try {
@@ -50,6 +53,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
     try {

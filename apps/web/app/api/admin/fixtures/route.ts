@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { ApiFootballError, fetchFixtures } from '@/lib/api-football';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,6 +18,8 @@ function utcDate(offsetDays: number): string {
 // API-Football helper. Error mapping: 500 missing key, 429 plan limit,
 // 502 API failure. An empty result is a 200 with an empty list.
 export async function GET(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const { searchParams } = new URL(req.url);
     const date = searchParams.get('date');
 

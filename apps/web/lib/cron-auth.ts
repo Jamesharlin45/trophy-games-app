@@ -1,9 +1,11 @@
+import { timingSafeEqual } from 'node:crypto';
+
 /** Constant-time string comparison for cron secrets. */
 function safeEqual(a: string, b: string): boolean {
-    if (a.length !== b.length) return false;
-    let diff = 0;
-    for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-    return diff === 0;
+    const left = Buffer.from(a, 'utf8');
+    const right = Buffer.from(b, 'utf8');
+    if (left.length !== right.length) return false;
+    return timingSafeEqual(left, right);
 }
 
 /**

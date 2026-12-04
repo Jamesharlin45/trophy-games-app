@@ -30,7 +30,7 @@ export async function GET(req: Request) {
     } catch (error) {
         console.error('[Cron SendEmails] Failed:', error);
         return NextResponse.json(
-            { ok: false, error: error instanceof Error ? error.message : String(error) },
+            { ok: false, error: 'Email send failed' },
             { status: 500 },
         );
     }

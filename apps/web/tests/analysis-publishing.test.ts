@@ -419,8 +419,11 @@ describe('AI analysis publishing pipeline', () => {
         const originalLegacyFlag = process.env.LEGACY_DEVICE_ACCESS;
 
         try {
+            // Legacy access is deny-by-default: without an explicit opt-in the
+            // shared package/version id must not receive an active tier.
+            delete process.env.LEGACY_DEVICE_ACCESS;
             expect((await getMembershipStatus(db, { deviceId: uuid, type: 'vip' })).status).toBe('active');
-            expect((await getMembershipStatus(db, { deviceId: legacy, type: 'paid' })).status).toBe('active');
+            expect((await getMembershipStatus(db, { deviceId: legacy, type: 'paid' })).status).toBe('none');
 
             // The match routes are keyed by tier, not by device id: a
             // non-member still receives free, and a member receives all tiers.

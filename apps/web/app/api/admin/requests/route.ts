@@ -11,6 +11,8 @@ import { getEmailStatusesForTokens, isValidEmail, maskEmail, normalizeEmail } fr
 import { approveRequest } from '@/lib/approve-request';
 import { scheduleTokenEmail } from '@/lib/email-opportunistic';
 import { redactSmtpSecrets } from '@/lib/email-diagnostics';
+import { recordAudit } from '@/lib/db/audit';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -28,7 +30,9 @@ function generateToken(type: string): string {
     return token;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json([]);
     try {
@@ -56,6 +60,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
     try {
@@ -125,6 +131,12 @@ export async function POST(request: Request) {
             // after() keeps the retry alive after the response is flushed. The
             // synchronous send above already produced the honest status below.
             scheduleTokenEmail(result.token);
+            await recordAudit(db, {
+                action: 'request.approved',
+                targetType: 'membership_request',
+                targetId: requestId,
+                metadata: { tier: result.type ?? req.type, emailStatus: result.emailStatus },
+            });
 
             const masked = maskEmail(recipient);
             const emailError = result.emailError ? redactSmtpSecrets(result.emailError) : undefined;
@@ -145,12 +157,22 @@ export async function POST(request: Request) {
 
         if (action === 'reject') {
             await rejectMembershipRequest(db, { requestId });
+            await recordAudit(db, {
+                action: 'request.rejected',
+                targetType: 'membership_request',
+                targetId: requestId,
+            });
             return NextResponse.json({ success: true });
         }
 
         if (action === 'revoke') {
             const result = await revokeMembershipRequest(db, requestId);
             if (!result.success) return NextResponse.json({ error: 'Request not found' }, { status: 404 });
+            await recordAudit(db, {
+                action: 'request.revoked',
+                targetType: 'membership_request',
+                targetId: requestId,
+            });
             return NextResponse.json({ success: true });
         }
 
@@ -173,6 +195,8 @@ export async function POST(request: Request) {
 
 /** Hard delete a request, its issued token and its pending outbox rows. */
 export async function DELETE(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
     try {
@@ -182,6 +206,12 @@ export async function DELETE(request: Request) {
         if (result.deletedRequests === 0) {
             return NextResponse.json({ error: 'Request not found' }, { status: 404 });
         }
+        await recordAudit(db, {
+            action: 'request.deleted',
+            targetType: 'membership_request',
+            targetId: requestId,
+            metadata: { deletedTokens: result.deletedTokens },
+        });
         return NextResponse.json({ success: true, ...result });
     } catch (error) {
         console.error('[API] Delete request failed:', error instanceof Error ? error.message : 'unknown error');

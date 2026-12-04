@@ -2,10 +2,13 @@ import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { updateMatchType, sanitizeProxyMatch } from '@/lib/db/matches';
 import type { MatchTier, ProxyMatchInput } from '@/lib/db/types';
+import { requireAdmin } from '@/lib/admin-auth';
 
 // POST - Tag a match as free/paid/vip. The match is upserted when it originates
 // from the FootyStats proxy, so the mobile paid/vip tabs pick it up.
 export async function POST(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
 

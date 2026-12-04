@@ -7,6 +7,7 @@ import {
 } from '@/lib/mailer';
 import { isValidEmail, maskEmail } from '@/lib/db/email-outbox';
 import { gmailFromMismatchWarning, maskAddress } from '@/lib/email-diagnostics';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -15,6 +16,8 @@ export const maxDuration = 30;
  * first, then send one short test email through the same mailer as token
  * emails. All returned addresses are masked and provider text is redacted. */
 export async function POST(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     let body: { to?: unknown } = {};
     try {
         body = (await request.json()) as { to?: unknown };

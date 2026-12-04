@@ -20,6 +20,10 @@ import {
 } from '@/lib/db/email-outbox';
 import { redactSmtpSecrets } from '@/lib/email-diagnostics';
 import { isValidDeviceId } from '@/lib/device-id';
+import { recordAudit } from '@/lib/db/audit';
+import { clientIp } from '@/lib/admin-auth';
+import { hashValue } from '@/lib/public-api';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -37,7 +41,9 @@ function generateToken(type: string): string {
     return token;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json([]);
     try {
@@ -96,6 +102,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
     try {
@@ -131,6 +139,15 @@ export async function POST(request: Request) {
 
         const token = generateToken(type);
         await createToken(db, { token, deviceId, username, type, matchId, expiresAt });
+        await recordAudit(db, {
+            action: 'token.created',
+            targetType: 'access_token',
+            metadata: {
+                tier: type,
+                deviceHash: await hashValue(deviceId),
+                ipHash: await hashValue(clientIp(request)),
+            },
+        });
 
         let queued: Awaited<ReturnType<typeof enqueueTokenEmail>> | null = null;
         let emailStatus: 'sent' | 'queued' | 'failed' | undefined;
@@ -216,6 +233,8 @@ export async function POST(request: Request) {
  *   letting restore re-grant it.
  */
 export async function DELETE(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
     try {
@@ -226,12 +245,14 @@ export async function DELETE(request: Request) {
             if (result.deletedTokens === 0) {
                 return NextResponse.json({ error: 'Token not found' }, { status: 404 });
             }
+            await recordAudit(db, { action: 'token.deleted', targetType: 'access_token', metadata: { hard: true } });
             return NextResponse.json({ success: true, ...result });
         }
         const changed = await revokeToken(db, token);
         if (changed === 0) {
             return NextResponse.json({ error: 'Token not found or already revoked' }, { status: 404 });
         }
+        await recordAudit(db, { action: 'token.revoked', targetType: 'access_token' });
         return NextResponse.json({ success: true, changed });
     } catch (error) {
         console.error('[API] Delete token failed:', error instanceof Error ? error.message : 'unknown error');
@@ -240,6 +261,8 @@ export async function DELETE(request: Request) {
 }
 
 export async function PUT(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
     try {
@@ -249,6 +272,7 @@ export async function PUT(request: Request) {
         if (changed === 0) {
             return NextResponse.json({ error: 'Token not found or not revoked' }, { status: 404 });
         }
+        await recordAudit(db, { action: 'token.reactivated', targetType: 'access_token' });
         return NextResponse.json({ success: true, changed });
     } catch (error) {
         console.error('[API] Reactivate token failed:', error instanceof Error ? error.message : 'unknown error');

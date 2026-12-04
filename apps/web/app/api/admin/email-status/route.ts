@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { getEmailStatusSummary } from '@/lib/db/email-outbox';
+import { requireAdmin } from '@/lib/admin-auth';
 import {
     redactSmtpSecrets,
     smtpConfigFlags,
@@ -12,7 +13,9 @@ export const dynamic = 'force-dynamic';
 /** GET /api/admin/email-status — deployment/SMTP diagnostics, queue counts
  * and the five most recent failures. Admin auth is enforced by proxy.ts.
  * Only booleans, masked addresses and redacted strings are returned. */
-export async function GET() {
+export async function GET(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) {
         return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
