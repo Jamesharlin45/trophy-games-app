@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { approveAnalysis } from '@/lib/db/analysis';
+import { requireAdmin } from '@/lib/admin-auth';
 
 // POST /api/analysis/approve - Approve analysis and apply match types
 export async function POST(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) {
         return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });

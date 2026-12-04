@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
+import { requireAdmin } from '@/lib/admin-auth';
 import {
     CleanupFailure,
     CleanupRequestError,
@@ -18,6 +19,8 @@ interface MatchIdRow {
 /** POST /api/admin/matches/delete — single-row and "Delete selected" action.
  * Uses the same child-first, verified delete primitive as retention cleanup. */
 export async function POST(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
 

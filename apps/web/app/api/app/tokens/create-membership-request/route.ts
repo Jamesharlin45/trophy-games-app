@@ -1,53 +1,55 @@
 import { NextResponse } from 'next/server';
 import { triggerDueEmailsIfDue } from '@/lib/email-opportunistic';
 import { createDb } from '@/lib/db/client';
-import { requestMembership, type TokenType } from '@/lib/db/tokens';
-import { isValidDeviceId } from '@/lib/device-id';
+import { requestMembership } from '@/lib/db/tokens';
+import { clientIp } from '@/lib/admin-auth';
+import {
+    consumeRateLimit,
+    firstIssue,
+    hashValue,
+    invalidRequestResponse,
+    isLockdownEnabled,
+    lockdownResponse,
+    membershipRequestSchema,
+    rateLimitedResponse,
+    readJsonBody,
+} from '@/lib/public-api';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
 
-function readString(value: unknown): string | undefined {
-    return typeof value === 'string' ? value : undefined;
-}
-
-function isTokenType(value: string | undefined): value is TokenType {
-    return value === 'vip' || value === 'paid';
-}
-
-// Port of the Convex `tokens.createMembershipRequest` alias — same mutation
-// as requestMembership, same JSON output.
+// POST /api/app/tokens/create-membership-request — alias of request-membership
+// with the same JSON output.
 export async function POST(request: Request) {
+    if (isLockdownEnabled()) return lockdownResponse();
     triggerDueEmailsIfDue();
+
     const db = createDb();
     if (!db) {
         return NextResponse.json({ success: false, reason: 'Supabase not configured' }, { status: 500 });
     }
 
-    let body: Record<string, unknown> | null = null;
-    try {
-        body = (await request.json()) as Record<string, unknown>;
-    } catch (error) {
-        console.error('[API App Tokens CreateMembershipRequest] Invalid JSON body:', error);
-        return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
+    const body = await readJsonBody(request);
+    if (!body.ok) return body.response;
 
-    const deviceId = readString(body?.deviceId);
-    const username = readString(body?.username);
-    const type = readString(body?.type);
-    const email = readString(body?.email);
-    if (!deviceId || !isTokenType(type) || !isValidDeviceId(deviceId)) {
-        return NextResponse.json(
-            { error: 'valid deviceId and type vip/paid are required' },
-            { status: 400 },
-        );
+    const parsed = membershipRequestSchema.safeParse(body.data);
+    if (!parsed.success) return invalidRequestResponse(firstIssue(parsed.error));
+
+    const deviceHash = await hashValue(parsed.data.deviceId);
+    const ipHash = await hashValue(clientIp(request));
+    const emailHash = await hashValue(parsed.data.email);
+    if (!(await consumeRateLimit(db, `membership:device:${deviceHash}`, 5, 3600))) {
+        return rateLimitedResponse();
     }
-    if (!email) {
-        return NextResponse.json({ error: 'email is required' }, { status: 400 });
+    if (!(await consumeRateLimit(db, `membership:email:${emailHash}`, 5, 86_400))) {
+        return rateLimitedResponse();
+    }
+    if (!(await consumeRateLimit(db, `membership:ip:${ipHash}`, 20, 3600))) {
+        return rateLimitedResponse();
     }
 
     try {
-        return NextResponse.json(await requestMembership(db, { deviceId, username, type, email }));
+        return NextResponse.json(await requestMembership(db, parsed.data));
     } catch (error) {
         console.error('[API App Tokens CreateMembershipRequest] Error:', error);
         return NextResponse.json({ error: 'Failed to send request' }, { status: 500 });

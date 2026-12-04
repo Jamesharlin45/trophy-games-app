@@ -1,10 +1,13 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { sanitizeProxyMatch, saveAIPrediction } from '@/lib/db/matches';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) {
         return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });

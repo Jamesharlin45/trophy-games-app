@@ -85,6 +85,9 @@ beforeAll(() => {
     setEnv('MAIL_FROM', 'sender@example.com');
     setEnv('CRON_SECRET', 'dummy-local-cron-secret');
     setEnv('API_FOOTBALL_KEY', 'x'.repeat(32));
+    // Admin route handlers require a credential; Basic auth keeps these tests
+    // simple and exercises the operator fallback path.
+    setEnv('ADMIN_PASSWORD', 'dummy-local-admin-password');
 });
 
 afterAll(() => {
@@ -136,9 +139,14 @@ function seedRequest(overrides: Row = {}): FakeDb {
 }
 
 function jsonPost(path: string, body: Row): Request {
+    const basic = Buffer.from('admin:dummy-local-admin-password').toString('base64');
     return new Request(`http://local${path}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+            'content-type': 'application/json',
+            authorization: `Basic ${basic}`,
+            host: 'local',
+        },
         body: JSON.stringify(body),
     });
 }

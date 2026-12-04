@@ -6,6 +6,8 @@ import {
     isValidDeviceId,
     legacyDeviceAccessAllowed,
 } from '@/lib/device-id';
+import { verifyGooglePlayPurchase } from '@/lib/google-play';
+import { recordAudit } from '@/lib/db/audit';
 
 /** Port of the Convex `purchases` rows and helpers (packages/backend/convex/purchases.ts). */
 export type PurchaseTier = 'vip' | 'paid';
@@ -53,7 +55,12 @@ interface AccessTokenRow {
  * device that paid). All NOT NULL Convex import columns are populated. */
 async function issuePurchaseToken(
     db: SupabaseClient,
-    input: { deviceId: string; tier: PurchaseTier; expiresAt: string | null },
+    input: {
+        deviceId: string;
+        tier: PurchaseTier;
+        expiresAt: string | null;
+        creatorIpHash?: string;
+    },
 ): Promise<string> {
     const token = genToken(input.tier);
     const now = nowIso();
@@ -68,6 +75,8 @@ async function issuePurchaseToken(
         is_active: true,
         is_claimed: true,
         claimed_at: now,
+        created_via: 'google_play',
+        creator_ip_hash: input.creatorIpHash ?? null,
     });
     if (error) throw new Error(error.message);
     return token;
@@ -85,6 +94,9 @@ async function rebindLegacyPurchase(
     deviceId: string,
 ): Promise<string> {
     const now = nowIso();
+    // Capture the old id before the update: the token lookup must use the
+    // device the purchase was previously bound to, not the new one.
+    const previousDeviceId = purchase.device_id;
     const { error: purchaseError } = await db
         .from('purchases')
         .update({ device_id: deviceId, updated_at: now })
@@ -94,7 +106,7 @@ async function rebindLegacyPurchase(
     const { data: tokenRows, error: tokenError } = await db
         .from('access_tokens')
         .select('id, token, expires_at, is_active, revoked_at')
-        .eq('device_id', purchase.device_id)
+        .eq('device_id', previousDeviceId)
         .eq('type', purchase.tier)
         .order('created_at', { ascending: false });
     if (tokenError) throw new Error(tokenError.message);
@@ -116,13 +128,28 @@ async function rebindLegacyPurchase(
     return live[0].token;
 }
 
-/** api.purchases.recordPurchase — records the purchase and auto-creates an
- * access token. Trust-on-first-use: status is 'verified', same as Convex. */
+/** api.purchases.recordPurchase — verifies the Google Play subscription,
+ * then records the purchase and auto-creates an access token.
+ *
+ * Security rules:
+ *   - only UUID device ids are writable;
+ *   - a purchase token is verified with Google Play before any row or token is
+ *     created (ALLOW_UNVERIFIED_PURCHASES=true is development-only);
+ *   - one purchase token belongs to one device: a different UUID is rejected
+ *     instead of receiving a second token;
+ *   - revoked purchases can never be resurrected by the app. */
 export async function recordPurchase(
     db: SupabaseClient,
-    input: { deviceId: string; productId: string; purchaseToken: string; transactionId?: string; receiptData?: string },
+    input: {
+        deviceId: string;
+        productId: string;
+        purchaseToken: string;
+        transactionId?: string;
+        receiptData?: string;
+        creatorIpHash?: string;
+    },
 ): Promise<RecordPurchaseResult> {
-    if (!isValidDeviceId(input.deviceId)) {
+    if (!isValidDeviceId(input.deviceId) || !isUuid(input.deviceId)) {
         return { success: false, reason: 'Invalid device id' };
     }
 
@@ -152,6 +179,15 @@ export async function recordPurchase(
             const token = await rebindLegacyPurchase(db, existing, input.deviceId);
             return { success: true, alreadyRecorded: true, token };
         }
+        if (existing.device_id !== input.deviceId) {
+            await recordAudit(db, {
+                action: 'purchase.unverified_rejected',
+                targetType: 'purchase',
+                targetId: existing.id,
+                metadata: { reason: 'purchase token already bound to another device' },
+            });
+            return { success: false, reason: 'Purchase belongs to another device' };
+        }
         // Already recorded — just re-grant the access token if needed.
         const { data: tokenRows, error: tokenError } = await db
             .from('access_tokens')
@@ -177,8 +213,21 @@ export async function recordPurchase(
         return { success: true, alreadyRecorded: true, token };
     }
 
-    // Calculate expiry (same rule as Convex purchases.ts).
-    const expiresAt = getExpiryForProduct(input.productId);
+    // Verify with Google Play before writing anything. Fail closed.
+    const verification = await verifyGooglePlayPurchase({
+        productId: input.productId,
+        purchaseToken: input.purchaseToken,
+    });
+    if (!verification.verified) {
+        await recordAudit(db, {
+            action: 'purchase.unverified_rejected',
+            targetType: 'purchase',
+            metadata: { reason: verification.reason, retryable: verification.retryable },
+        });
+        return { success: false, reason: verification.reason };
+    }
+
+    const expiresAt = verification.purchase.expiresAt ?? getExpiryForProduct(input.productId);
     const now = nowIso();
 
     // Insert purchase record (keep the payment row even after revocation).
@@ -190,15 +239,27 @@ export async function recordPurchase(
         tier,
         purchase_token: input.purchaseToken,
         transaction_id: input.transactionId ?? null,
-        status: 'verified', // trust-on-first-use, same as Convex
+        status: 'verified',
         receipt_data: input.receiptData ?? null,
         verified_at: now,
         expires_at: expiresAt,
         created_at: now,
+        created_via: 'google_play',
+        creator_ip_hash: input.creatorIpHash ?? null,
     });
     if (insertError) throw new Error(insertError.message);
 
-    const token = await issuePurchaseToken(db, { deviceId: input.deviceId, tier, expiresAt });
+    const token = await issuePurchaseToken(db, {
+        deviceId: input.deviceId,
+        tier,
+        expiresAt,
+        creatorIpHash: input.creatorIpHash,
+    });
+    await recordAudit(db, {
+        action: 'purchase.recorded',
+        targetType: 'purchase',
+        metadata: { tier, via: 'google_play' },
+    });
     return { success: true, alreadyRecorded: false, token, tier, expiresAt };
 }
 

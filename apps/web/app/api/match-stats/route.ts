@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { fetchFootyStatsMatchStats } from '@/lib/footystats';
 import { createDb } from '@/lib/db/client';
 import { enrichMatch, getById } from '@/lib/db/matches';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,6 +12,8 @@ export const dynamic = 'force-dynamic';
 // After fetching, we write the rich data back to the matches table so the web
 // admin can display them without hitting the FootyStats API directly.
 export async function GET(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
 

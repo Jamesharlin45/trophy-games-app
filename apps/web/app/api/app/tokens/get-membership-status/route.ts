@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { triggerDueEmailsIfDue } from '@/lib/email-opportunistic';
 import { createDb } from '@/lib/db/client';
 import { getMembershipStatus, type TokenType } from '@/lib/db/tokens';
+import { isValidDeviceId } from '@/lib/device-id';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -24,6 +25,7 @@ export async function GET(request: Request) {
             { status: 400 },
         );
     }
+    if (!isValidDeviceId(deviceId)) return NextResponse.json({ status: 'none' });
 
     const db = createDb();
     if (!db) return NextResponse.json(null);

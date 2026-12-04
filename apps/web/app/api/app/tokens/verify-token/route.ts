@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { triggerDueEmailsIfDue } from '@/lib/email-opportunistic';
 import { createDb } from '@/lib/db/client';
 import { verifyToken } from '@/lib/db/tokens';
+import { isLegacyDeviceId, LEGACY_ACCESS_DENIED_REASON, isValidDeviceId } from '@/lib/device-id';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -31,6 +32,12 @@ export async function POST(request: Request) {
     const username = readString(body?.username);
     if (!token || !deviceId) {
         return NextResponse.json({ valid: false, reason: 'token and deviceId are required' }, { status: 400 });
+    }
+    if (!isValidDeviceId(deviceId)) {
+        return NextResponse.json({
+            valid: false,
+            reason: isLegacyDeviceId(deviceId) ? LEGACY_ACCESS_DENIED_REASON : 'Invalid device id',
+        });
     }
 
     try {

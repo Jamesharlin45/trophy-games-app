@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { publishProposedPicks, type PickTier } from '@/lib/db/analysis';
+import { requireAdmin } from '@/lib/admin-auth';
 
 // POST /api/analysis/publish - Publish proposed picks (unassigned matches → tier)
 export async function POST(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) {
         return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });

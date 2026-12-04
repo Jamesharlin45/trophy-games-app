@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
+import { requireAdmin } from '@/lib/admin-auth';
+import { recordAudit } from '@/lib/db/audit';
 import {
     buildCleanupCsv,
     CleanupFailure,
@@ -38,6 +40,8 @@ function errorResponse(error: unknown): NextResponse {
 /** POST /api/admin/matches/cleanup — preview, CSV backup or a delete batch.
  * Admin access is enforced by proxy.ts; no token value is ever returned. */
 export async function POST(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
 
@@ -69,7 +73,15 @@ export async function POST(req: Request) {
                 },
             });
         }
-        return NextResponse.json(await deleteOldMatches(db, input));
+        const result = await deleteOldMatches(db, input);
+        if (!input.dryRun) {
+            await recordAudit(db, {
+                action: 'cleanup',
+                targetType: 'matches',
+                metadata: { mode: input.mode, date: input.date },
+            });
+        }
+        return NextResponse.json(result);
     } catch (error) {
         return errorResponse(error);
     }

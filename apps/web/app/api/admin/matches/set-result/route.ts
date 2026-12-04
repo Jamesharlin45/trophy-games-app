@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { SetResultRequestError, setManualResult } from '@/lib/db/set-result';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -8,6 +9,8 @@ export const dynamic = 'force-dynamic';
  * an explicit WIN/LOSS/VOID outcome for a match the results sync could not
  * settle. Admin access is enforced by proxy.ts. */
 export async function POST(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
 

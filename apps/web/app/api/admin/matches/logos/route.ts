@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { backfillMissingLogos } from '@/lib/db/logos';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -9,6 +10,8 @@ export const maxDuration = 60;
  * Idempotently fills crest/league logos for matches from the last N days
  * (default 60, max 365). Admin access is enforced by proxy.ts. */
 export async function POST(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
 

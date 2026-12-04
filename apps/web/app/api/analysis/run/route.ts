@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { DeepSeekApiError, MAX_MATCHES, MAX_MATCHES_LIMIT, processRunChunk } from '@/lib/db/analysis-run';
+import { requireAdmin } from '@/lib/admin-auth';
 
 // POST /api/analysis/run - Reworked Run Analysis: analyse stored Supabase
 // matches (Daily = selected date, Weekly = the week of the selected date)
@@ -19,6 +20,8 @@ function resolveMaxMatches(value: unknown): number {
 }
 
 export async function POST(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) {
         return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });

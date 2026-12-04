@@ -6,8 +6,11 @@ import {
     getMatchSuggestionsWithSearch 
 } from '@/lib/ai';
 import { AI_MODELS, DEFAULT_MODEL } from '@/app/constants/models';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export async function POST(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     try {
         const { type, context, matchData, useWebSearch = false, modelId } = await req.json();
 

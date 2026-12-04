@@ -5,6 +5,7 @@ import { deriveLeaguesFromMatches } from '@/lib/footystats';
 import { createDb } from '@/lib/db/client';
 import { getAll } from '@/lib/db/matches';
 import { getAllUsers } from '@/lib/db/users';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +20,9 @@ const empty = {
 };
 
 // Stats computed from the matches table (kept in sync by the data sync jobs).
-export async function GET() {
+export async function GET(request: Request) {
+    const denied = await requireAdmin(request);
+    if (denied) return denied;
     const db = createDb();
     if (!db) {
         return NextResponse.json(empty);

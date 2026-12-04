@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
+import { requireAdmin } from '@/lib/admin-auth';
+import { recordAudit } from '@/lib/db/audit';
 import {
     createSettlementBudget,
     settlePendingMatches,
@@ -29,6 +31,8 @@ function readIds(value: unknown): string[] {
  * 15-call AI budget and stops immediately on 401/402. Admin results are never
  * overwritten unless `force` is true. */
 export async function POST(req: Request) {
+    const denied = await requireAdmin(req);
+    if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
 
@@ -49,6 +53,7 @@ export async function POST(req: Request) {
     try {
         if (body.pending === true) {
             const summary = await settlePendingMatches(db, options, 500);
+            await recordAudit(db, { action: 'settle', targetType: 'matches', metadata: { mode, pending: true } });
             return NextResponse.json({ success: summary.errors.length === 0, ...summary });
         }
         const ids = readIds(body.ids);
@@ -56,6 +61,7 @@ export async function POST(req: Request) {
             return NextResponse.json({ error: 'Provide at least one match id or pending: true' }, { status: 400 });
         }
         const summary = await settleSelectedMatches(db, ids, options);
+        await recordAudit(db, { action: 'settle', targetType: 'matches', metadata: { mode, count: ids.length } });
         return NextResponse.json({ success: summary.errors.length === 0, ...summary });
     } catch (error) {
         console.error('[Admin Settle Matches] Failed:', error instanceof Error ? error.message : 'unknown error');

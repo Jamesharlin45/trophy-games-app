@@ -316,7 +316,7 @@ export async function recordEmailFailure(
  * make sure ONE outbox row exists for its access token. */
 export async function setPurchaseEmail(
     db: SupabaseClient,
-    input: { deviceId: string; purchaseToken: string; email: string; dueNow?: boolean },
+    input: { deviceId: string; purchaseToken: string; email: string },
 ): Promise<SetPurchaseEmailResult> {
     const email = normalizeEmail(input.email);
     if (!isValidDeviceId(input.deviceId)) {
@@ -331,7 +331,7 @@ export async function setPurchaseEmail(
     // email after an app update or a reinstall on the same Play account.
     const { data: purchaseRows, error: purchaseError } = await db
         .from('purchases')
-        .select('id, device_id, tier, expires_at')
+        .select('id, device_id, tier, expires_at, status')
         .eq('purchase_token', input.purchaseToken)
         .limit(1);
     if (purchaseError) throw new Error(purchaseError.message);
@@ -341,6 +341,9 @@ export async function setPurchaseEmail(
     }
     if (purchase.status === 'revoked') {
         return { success: false, reason: 'Purchase access was revoked' };
+    }
+    if (purchase.status !== 'verified') {
+        return { success: false, reason: 'Purchase is not verified' };
     }
 
     const deviceIds = Array.from(new Set([input.deviceId, purchase.device_id]));
@@ -381,7 +384,6 @@ export async function setPurchaseEmail(
         tier: purchase.tier,
         expiresAt: purchase.expires_at,
         purchaseId: purchase.id,
-        dueNow: input.dueNow,
     });
     if (!queued.success) return { success: false, reason: queued.reason };
 
