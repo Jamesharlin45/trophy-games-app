@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import type { MatchRow } from '../lib/db/types';
 import type { SettlementAiClient, SettlementAiRequest, SettlementAiResult } from '../lib/settlement-ai';
 import { createFakeDb } from './helpers/fake-supabase';
+import { ApiFootballError } from '../lib/api-football-key';
 
 type FixtureResult = {
     id: number;
@@ -19,9 +20,19 @@ let remainingBudget: number | null = 100;
 const fetchFixtureResultsMock = mock(async (_ids: number[]) => fixtureResults);
 const getRateLimitRemainingMock = mock(() => remainingBudget);
 
+// Keep every api-football export present: bun's mock.module is process-global,
+// so an incomplete mock breaks unrelated test files when test order changes.
 mock.module('../lib/api-football', () => ({
+    ApiFootballError,
+    getApiFootballKey: () => 'test-key',
     fetchFixtureResults: fetchFixtureResultsMock,
     getRateLimitRemaining: getRateLimitRemainingMock,
+    fetchFixtures: mock(async (_date: string) => []),
+    fetchFixturesDetailed: mock(async (_date: string) => ({ fixtures: [], rateLimitRemaining: null })),
+    searchTeamLogo: mock(async (_name: string) => null),
+    extractApiFootballErrors: () => [] as string[],
+    readApiFootballResponse: mock(async () => ({})),
+    TEAM_SEARCH_MIN_REMAINING: 15,
 }));
 
 mock.module('../lib/db/alerts', () => ({
