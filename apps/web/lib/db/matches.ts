@@ -168,6 +168,7 @@ export function mapMatch(row: MatchRow): DbMatch {
         id: row.external_id ?? row.id,
         settledBy: row.settled_by ?? undefined,
         settleReason: row.settle_reason ?? undefined,
+        settledAt: row.settled_at ?? undefined,
         homeTeamLogo: homeTeamLogo || undefined,
         awayTeamLogo: awayTeamLogo || undefined,
         leagueLogo: leagueLogo || undefined,

@@ -75,6 +75,20 @@ const MATCH_TYPE_BADGE: Record<string, { label: string; cls: string; icon: React
     unassigned: { label: 'Unassigned', cls: 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-500', icon: null },
 };
 
+interface AutoSettleResultView {
+    checked: number;
+    settled: number;
+    won: number;
+    lost: number;
+    void: number;
+    needsReview: number;
+    leftPending: Array<{ id: string; reason: string }>;
+    apiRequestsUsed: number;
+    budgetStopped: string | null;
+    dryRun: boolean;
+    errors: string[];
+}
+
 export default function AdminPredictionsPage() {
     const [matches, setMatches] = useState<Match[]>([]);
     const [loading, setLoading] = useState(true);
@@ -84,6 +98,9 @@ export default function AdminPredictionsPage() {
     const [search, setSearch] = useState('');
     const [filterType, setFilterType] = useState<string>('all');
     const [filterHasPrediction, setFilterHasPrediction] = useState<'all' | 'yes' | 'no'>('all');
+    const [settleStatus, setSettleStatus] = useState<{ lastRunAt: string | null; lastResult: AutoSettleResultView | null } | null>(null);
+    const [settleLoading, setSettleLoading] = useState(false);
+    const [settleRunning, setSettleRunning] = useState(false);
 
     const loadMatches = useCallback(async () => {
         try {
@@ -100,12 +117,48 @@ export default function AdminPredictionsPage() {
         setLoading(false);
     }, []);
 
+    const loadSettleStatus = useCallback(async () => {
+        setSettleLoading(true);
+        try {
+            const res = await fetch('/api/admin/settle');
+            const data = await res.json();
+            if (!res.ok) throw new Error(data?.error || 'Failed to load settle status');
+            setSettleStatus({
+                lastRunAt: typeof data.lastRunAt === 'string' ? data.lastRunAt : null,
+                lastResult: (data.lastResult ?? null) as AutoSettleResultView | null,
+            });
+        } catch (e) {
+            console.error(e);
+        }
+        setSettleLoading(false);
+    }, []);
+
+    const runAutoSettle = useCallback(async () => {
+        setSettleRunning(true);
+        try {
+            const res = await fetch('/api/admin/settle', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({}),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data?.error || 'Auto settle failed');
+            toast.success(`Auto settle: ${data.settled ?? 0} settled, ${data.checked ?? 0} checked`);
+            await loadSettleStatus();
+            await loadMatches();
+        } catch (e) {
+            console.error(e);
+            toast.error(e instanceof Error ? e.message : 'Auto settle failed');
+        }
+        setSettleRunning(false);
+    }, [loadMatches, loadSettleStatus]);
+
     useEffect(() => {
         async function initialize() {
-            await loadMatches();
+            await Promise.all([loadMatches(), loadSettleStatus()]);
         }
         void initialize();
-    }, [loadMatches]);
+    }, [loadMatches, loadSettleStatus]);
 
     const getForm = (match: Match): PredictionForm => {
         if (forms[match._id]) return forms[match._id];
@@ -226,6 +279,83 @@ export default function AdminPredictionsPage() {
                         <p className={`text-2xl font-bold mt-1 ${s.color}`}>{s.value}</p>
                     </div>
                 ))}
+            </div>
+
+            {/* Auto settle */}
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 p-4 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Auto settle</h2>
+                        <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                            Settles published tips automatically when API-Football reports a final result.
+                        </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <button
+                            onClick={() => { void loadSettleStatus(); }}
+                            disabled={settleLoading}
+                            className="flex items-center gap-2 px-3 py-2 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 font-medium rounded-xl transition-colors text-sm disabled:opacity-50"
+                        >
+                            <RefreshCw size={14} className={settleLoading ? 'animate-spin' : ''} />Refresh
+                        </button>
+                        <button
+                            onClick={() => { void runAutoSettle(); }}
+                            disabled={settleRunning}
+                            className="flex items-center gap-2 px-3 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-medium rounded-xl transition-colors text-sm"
+                        >
+                            {settleRunning ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                            {settleRunning ? 'Running…' : 'Run now'}
+                        </button>
+                    </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                    {[
+                        { label: 'Last run', value: settleStatus?.lastRunAt ? new Date(settleStatus.lastRunAt).toLocaleString() : 'Never' },
+                        { label: 'Checked', value: settleStatus?.lastResult?.checked ?? 0 },
+                        { label: 'Settled', value: settleStatus?.lastResult?.settled ?? 0 },
+                        { label: 'Needs review', value: settleStatus?.lastResult?.needsReview ?? 0 },
+                        { label: 'API requests used', value: settleStatus?.lastResult?.apiRequestsUsed ?? 0 },
+                        { label: 'Left pending', value: settleStatus?.lastResult?.leftPending?.length ?? 0 },
+                    ].map((item) => (
+                        <div key={item.label} className="rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 p-3">
+                            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 font-medium">{item.label}</p>
+                            <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-50 mt-1 break-words">{String(item.value)}</p>
+                        </div>
+                    ))}
+                </div>
+
+                {settleStatus?.lastResult?.budgetStopped ? (
+                    <p className="text-xs text-amber-700 dark:text-amber-400">
+                        Budget: {settleStatus.lastResult.budgetStopped}
+                    </p>
+                ) : null}
+
+                {settleStatus?.lastResult?.leftPending && settleStatus.lastResult.leftPending.length > 0 ? (
+                    <div className="space-y-2">
+                        <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">Left pending (reasons)</p>
+                        <div className="max-h-40 overflow-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
+                            <table className="w-full text-xs">
+                                <thead className="bg-zinc-50 dark:bg-zinc-950 text-zinc-500 dark:text-zinc-400">
+                                    <tr>
+                                        <th className="text-left font-medium px-3 py-2">Match</th>
+                                        <th className="text-left font-medium px-3 py-2">Reason</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {settleStatus.lastResult.leftPending.slice(0, 20).map((item, idx) => (
+                                        <tr key={`${item.id}-${idx}`} className="border-t border-zinc-200 dark:border-zinc-800">
+                                            <td className="px-3 py-2 text-zinc-800 dark:text-zinc-200 font-mono">{item.id}</td>
+                                            <td className="px-3 py-2 text-zinc-600 dark:text-zinc-400">{item.reason}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                ) : (
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">No pending matches reported in the last run.</p>
+                )}
             </div>
 
             {/* Filters */}

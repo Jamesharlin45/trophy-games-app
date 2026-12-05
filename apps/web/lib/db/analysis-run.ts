@@ -27,16 +27,41 @@ import {
     marketMenuText,
     parseStructuredPick,
     pickKeyOf,
+    pickMarketKeyOf,
     selectDiverse,
     type PickMarket,
     type ValidatedPick,
 } from '../pick-market';
+import { fetchAndResolvePickOdds, getPreferredBookmakerId, budgetAllowsRequest } from '../api-football-odds';
 
 // --- Tier split constants (top of this file) ---
 export const FREE_COUNT = 3;
 export const VIP_COUNT = 3;
 export const PAID_COUNT = 4;
 export const MIN_TIP_CONFIDENCE = 55;
+
+// Tier policy (stronger-picks): used to accept/reject a candidate for a tier.
+export const FREE_TIER_POLICY = {
+  minProbability: 75,
+  minOdds: 1.30,
+  maxOdds: 1.90,
+  allowedMarkets: ['double_chance', 'draw_no_bet', 'total_goals', 'btts', 'team_total'] as const,
+  // total_goals 1.5 line only (safest) for free tier
+  totalGoalsLines: [1.5],
+} as const;
+export const VIP_TIER_POLICY = {
+  minProbability: 62,
+  minOdds: 1.70,
+  maxOdds: 2.80,
+  disallowedMarkets: ['correct_score', 'ht_ft'] as const,
+} as const;
+export const PAID_TIER_POLICY = {
+  minEdge: 8, // probability - (100/odds) >= 8 points
+  minOdds: 2.50,
+  // paid allows all markets including correct_score, ht_ft, win_either_half, win_both_halves, exact_total_goals, highest_scoring_half
+} as const;
+export const DIVERSITY_MAX_SHARE = 0.4;
+export const MAX_CANDIDATES_PER_MATCH = 5;
 
 // Max matches analysed per run — the page's default "Matches to analyse".
 export const MAX_MATCHES = 10;
@@ -64,6 +89,15 @@ export interface TierSplit {
     paid: string[];
 }
 
+export interface CandidateBet {
+    market: PickMarket;
+    selection: string;
+    line: number | null;
+    probability: number; // 0-100
+    reasoning: string[];
+    pick: string;
+}
+
 export interface PerMatchResult {
     matchId: string;
     pick: string;
@@ -83,6 +117,13 @@ export interface PerMatchResult {
     line: number | null;
     /** Market plus the one-line reason the ranker kept this pick. */
     pickReason: string;
+    /** New stronger-pick fields (additive). */
+    probability?: number;
+    edge?: number | null;
+    valueScore?: number | null;
+    pickOdds?: number | null;
+    oddsBookmakers?: number | null;
+    oddsFetchedAt?: string | null;
 }
 
 export interface NoPickEntry {
@@ -326,7 +367,7 @@ function oddsScoreOf(row: MatchRow): number {
 
 // --- Prompts ---
 
-function buildAnalystUserPrompt(row: MatchRow): string {
+function buildAnalystUserPrompt(row: MatchRow, oddsContext?: string): string {
     const context = [
         `id: ${row.id}`,
         `league: ${row.league}`,
@@ -335,10 +376,11 @@ function buildAnalystUserPrompt(row: MatchRow): string {
         `timestamp: ${row.kickoff}`,
         `status: ${row.status}`,
         `score: ${row.score}`,
-        row.odds ? `odds: ${JSON.stringify(row.odds)}` : null,
+        row.odds ? `odds1x2: ${JSON.stringify(row.odds)}` : null,
+        oddsContext ? `bookmakerOdds: ${oddsContext}` : null,
         row.details ? `details: ${JSON.stringify(row.details)}` : null,
     ].filter((v): v is string => v !== null);
-    return `Analyze this football match and choose ONE market the grading engine can settle.\n${context.join('\n')}\n\nAllowed markets and selections (ONLY these): ${marketMenuText()}\n\nReturn ONLY the JSON object with market, selection, line (number or null), pick, confidence, risk, reasoning (3-5 points) and sources.`;
+    return `Analyze this football match. Evaluate several markets before choosing.\n${context.join('\n')}\n\nAllowed markets and selections (ONLY these): ${marketMenuText()}\n\nReturn ONLY valid JSON with this shape:\n{\n  "candidates": [\n    { "market": "total_goals", "selection": "over", "line": 2.5, "probability": 72, "reasoning": ["...","...","..."] }\n  ],\n  "best": { "market": "total_goals", "selection": "over", "line": 2.5, "probability": 72, "pick": "Over 2.5 Goals", "confidence": 72, "risk": "medium", "reasoning": ["...","...","..."], "sources": [] }\n}\nRules: up to 5 candidates. probability is 0-100. Prefer value (edge) when odds are given. If no market has enough support, return {"pick":"No pick","confidence":0,"risk":"high","reasoning":["..."],"sources":[]}.`;
 }
 
 function pickToJson(p: PerMatchResult): Record<string, unknown> {
@@ -413,9 +455,30 @@ export function parseAnalystPick(content: string | null | undefined, row: MatchR
     }
     const obj = extractJsonObject(content);
     if (!obj) return { status: 'invalid', errors: ['response did not contain a JSON object'] };
-    const parsed = parseStructuredPick(obj);
-    if (parsed.status !== 'valid') return parsed;
-    return { status: 'valid', pick: pickFromValidated(parsed.pick, rowAnchor(row)) };
+
+    // New format: { candidates: [...], best: {...} }
+    const bestRaw = isRecord(obj.best) ? obj.best : obj;
+    // accept probability as confidence
+    if (isRecord(bestRaw) && typeof bestRaw.probability === 'number' && typeof bestRaw.confidence !== 'number') {
+        (bestRaw as Record<string, unknown>).confidence = bestRaw.probability;
+    }
+    const parsed = parseStructuredPick(bestRaw);
+    if (parsed.status !== 'valid') {
+        // fallback: maybe old format at top-level
+        if (bestRaw !== obj) {
+            const fallback = parseStructuredPick(obj);
+            if (fallback.status !== 'valid') return fallback;
+            const pick = pickFromValidated(fallback.pick, rowAnchor(row));
+            const prob = typeof obj.probability === 'number' ? obj.probability : pick.confidence;
+            return { status: 'valid', pick: { ...pick, probability: prob } };
+        }
+        return parsed;
+    }
+    const pick = pickFromValidated(parsed.pick, rowAnchor(row));
+    const prob = typeof (bestRaw as Record<string, unknown>).probability === 'number'
+        ? (bestRaw as Record<string, unknown>).probability as number
+        : pick.confidence;
+    return { status: 'valid', pick: { ...pick, probability: Math.max(0, Math.min(100, prob)) } };
 }
 
 export function parseVerifierPick(
@@ -427,12 +490,40 @@ export function parseVerifierPick(
     }
     const obj = extractJsonObject(content);
     if (!obj) return { status: 'invalid', errors: ['response did not contain a JSON object'] };
-    const parsed = parseStructuredPick(obj);
-    if (parsed.status !== 'valid') return parsed;
-    return { status: 'valid', pick: pickFromValidated(parsed.pick, analystPick) };
+    const bestRaw = isRecord(obj.best) ? obj.best : obj;
+    if (isRecord(bestRaw) && typeof bestRaw.probability === 'number' && typeof bestRaw.confidence !== 'number') {
+        (bestRaw as Record<string, unknown>).confidence = bestRaw.probability;
+    }
+    const parsed = parseStructuredPick(bestRaw);
+    if (parsed.status !== 'valid') {
+        if (bestRaw !== obj) {
+            const fallback = parseStructuredPick(obj);
+            if (fallback.status !== 'valid') return fallback;
+            const pick = pickFromValidated(fallback.pick, analystPick);
+            const prob = typeof obj.probability === 'number' ? obj.probability : pick.confidence;
+            return { status: 'valid', pick: { ...pick, probability: prob } };
+        }
+        return parsed;
+    }
+    const pick = pickFromValidated(parsed.pick, analystPick);
+    const prob = typeof (bestRaw as Record<string, unknown>).probability === 'number'
+        ? (bestRaw as Record<string, unknown>).probability as number
+        : pick.confidence;
+    return { status: 'valid', pick: { ...pick, probability: Math.max(0, Math.min(100, prob)) } };
 }
 
 // --- Match analysis with web search (per match: analyst + verifier) ---
+
+export function computeEdge(probability: number, odds: number | null | undefined): number | null {
+    if (odds === null || odds === undefined || !Number.isFinite(odds) || odds <= 1) return null;
+    return Math.round((probability - (100 / odds)) * 100) / 100;
+}
+
+export function computeValueScore(probability: number, odds: number | null | undefined): number | null {
+    if (odds === null || odds === undefined || !Number.isFinite(odds) || odds <= 1) return null;
+    // EV per 1 unit stake: probability/100 * odds - 1
+    return Math.round(((probability / 100) * odds - 1) * 10000) / 10000;
+}
 
 function proposalFromPick(pick: PerMatchResult): StoredProposal {
     return {
@@ -452,6 +543,12 @@ function proposalFromPick(pick: PerMatchResult): StoredProposal {
         ...(pick.selection ? { selection: pick.selection } : {}),
         line: pick.line,
         pickReason: pick.pickReason,
+        ...(pick.probability !== undefined ? { probability: pick.probability } : {}),
+        ...(pick.edge !== undefined ? { edge: pick.edge } : {}),
+        ...(pick.valueScore !== undefined ? { valueScore: pick.valueScore } : {}),
+        ...(pick.pickOdds !== undefined ? { pickOdds: pick.pickOdds } : {}),
+        ...(pick.oddsBookmakers !== undefined ? { oddsBookmakers: pick.oddsBookmakers } : {}),
+        ...(pick.oddsFetchedAt !== undefined ? { oddsFetchedAt: pick.oddsFetchedAt } : {}),
     };
 }
 
@@ -496,6 +593,12 @@ function pickFromProposal(proposal: StoredProposal): PerMatchResult {
         selection: proposal.selection ?? null,
         line: proposal.line ?? null,
         pickReason: proposal.pickReason ?? proposal.suggestedBet,
+        probability: proposal.probability,
+        edge: proposal.edge ?? null,
+        valueScore: proposal.valueScore ?? null,
+        pickOdds: proposal.pickOdds ?? null,
+        oddsBookmakers: proposal.oddsBookmakers ?? null,
+        oddsFetchedAt: proposal.oddsFetchedAt ?? null,
     };
 }
 
@@ -522,11 +625,12 @@ async function callAnalyst(
     row: MatchRow,
     apiKey: string,
     previousErrors?: string[],
+    oddsContext?: string,
 ): Promise<ParsedPickOutcome> {
     const correction = previousErrors && previousErrors.length > 0
         ? `\n\nYour previous answer was rejected: ${previousErrors.join('; ')}. Return a valid JSON object with an allowed market/selection, a numeric line where required and 3-5 reasoning points, or {"pick":"No pick"} only when no market is supported.`
         : '';
-    const out = await callDeepSeek(SYSTEM_PROMPT_ANALYST, `${buildAnalystUserPrompt(row)}${correction}`, apiKey, {
+    const out = await callDeepSeek(SYSTEM_PROMPT_ANALYST, `${buildAnalystUserPrompt(row, oddsContext)}${correction}`, apiKey, {
         search: true,
         maxTokens: ANALYST_MAX_TOKENS,
     });
@@ -555,13 +659,30 @@ interface MatchAnalysis {
 
 async function analyseMatch(row: MatchRow, apiKey: string): Promise<MatchAnalysis> {
     let calls = 0;
+    const fixtureId = Number((row.external_id ?? '').replace(/^af-/, ''));
+    const preferredBookmakerId = getPreferredBookmakerId();
+    let oddsContext: string | undefined;
+    let prefetchedOdds: { pickOdds: number | null; oddsBookmakers: number; oddsFetchedAt: string; marketOdds1x2?: { home: number; away: number; draw: number } | null } | null = null;
+
+    // Fetch real bookmaker odds once per match (budget-guarded, cached 3h) to give analyst value context.
+    if (Number.isFinite(fixtureId) && fixtureId > 0 && budgetAllowsRequest()) {
+        try {
+            // Prefetch by resolving a common market to warm cache and get 1x2 context
+            prefetchedOdds = await fetchAndResolvePickOdds(fixtureId, '1x2', 'home', null, preferredBookmakerId);
+            if (prefetchedOdds.marketOdds1x2) {
+                oddsContext = JSON.stringify(prefetchedOdds.marketOdds1x2);
+            }
+        } catch {
+            // odds not available - proceed without
+        }
+    }
 
     // Analyst: web search ON. Structured validation; retry invalid output
     // once, then record "no pick" instead of defaulting to Home Win.
-    let analyst = await callAnalyst(row, apiKey);
+    let analyst = await callAnalyst(row, apiKey, undefined, oddsContext);
     calls += 1;
     if (analyst.status === 'invalid') {
-        analyst = await callAnalyst(row, apiKey, analyst.errors);
+        analyst = await callAnalyst(row, apiKey, analyst.errors, oddsContext);
         calls += 1;
     }
     if (analyst.status === 'invalid') {
@@ -587,10 +708,10 @@ async function analyseMatch(row: MatchRow, apiKey: string): Promise<MatchAnalysi
         verifier = await callVerifier(row, analystPick, apiKey);
         calls += 1;
     }
+    let finalPick = analystPick;
     if (verifier.status === 'valid') {
-        return { proposal: proposalFromPick(verifier.pick), calls };
-    }
-    if (verifier.status === 'no_pick') {
+        finalPick = verifier.pick;
+    } else if (verifier.status === 'no_pick') {
         return {
             proposal: noPickProposal(row, verifier.reason),
             calls,
@@ -598,7 +719,30 @@ async function analyseMatch(row: MatchRow, apiKey: string): Promise<MatchAnalysi
         };
     }
 
-    return { proposal: proposalFromPick(analystPick), calls };
+    // Resolve real bookmaker odds for the chosen pick (cached, at most 1 request per match).
+    if (Number.isFinite(fixtureId) && fixtureId > 0 && finalPick.market && finalPick.selection) {
+        try {
+            const odds = await fetchAndResolvePickOdds(fixtureId, finalPick.market as PickMarket, finalPick.selection, finalPick.line, preferredBookmakerId);
+            const probability = normalizeProbability(finalPick);
+            finalPick = {
+                ...finalPick,
+                pickOdds: odds.pickOdds,
+                oddsBookmakers: odds.oddsBookmakers,
+                oddsFetchedAt: odds.oddsFetchedAt,
+                edge: computeEdge(probability, odds.pickOdds),
+                valueScore: computeValueScore(probability, odds.pickOdds),
+            };
+        } catch {
+            // odds not available - keep nulls
+            const probability = normalizeProbability(finalPick);
+            finalPick = { ...finalPick, pickOdds: null, oddsBookmakers: 0, oddsFetchedAt: null, edge: null, valueScore: null, probability };
+        }
+    } else {
+        const probability = normalizeProbability(finalPick);
+        finalPick = { ...finalPick, probability, pickOdds: null, oddsBookmakers: 0, oddsFetchedAt: null, edge: null, valueScore: null };
+    }
+
+    return { proposal: proposalFromPick(finalPick), calls };
 }
 
 async function processChunk(
@@ -771,37 +915,103 @@ async function getCandidateMatches(db: SupabaseClient, start: string, end: strin
 
 const RISK_RANK: Record<'low' | 'medium' | 'high', number> = { low: 0, medium: 1, high: 2 };
 
+export type TierName = 'free' | 'vip' | 'paid';
+
+export function normalizeProbability(pick: { confidence: number; probability?: number }): number {
+    const p = typeof pick.probability === 'number' && Number.isFinite(pick.probability) ? pick.probability : pick.confidence;
+    return Math.max(0, Math.min(100, p));
+}
+
+export function passesTierPolicy(
+    pick: { market: PickMarket | null; selection: string | null; line: number | null; confidence: number; probability?: number; pickOdds?: number | null; edge?: number | null },
+    tier: TierName,
+): boolean {
+    const probability = normalizeProbability(pick);
+    const odds = typeof pick.pickOdds === 'number' && Number.isFinite(pick.pickOdds) ? pick.pickOdds : null;
+    const edge = pick.edge ?? computeEdge(probability, odds);
+    const market = pick.market;
+    if (!market) return false;
+    if (tier === 'free') {
+        if (probability < FREE_TIER_POLICY.minProbability) return false;
+        if (odds !== null && (odds < FREE_TIER_POLICY.minOdds || odds > FREE_TIER_POLICY.maxOdds)) return false;
+        if (!(FREE_TIER_POLICY.allowedMarkets as readonly string[]).includes(market)) return false;
+        if (market === 'total_goals') {
+            if (pick.line === null || !FREE_TIER_POLICY.totalGoalsLines.includes(pick.line as 1.5)) return false;
+        }
+        return true;
+    }
+    if (tier === 'vip') {
+        if (probability < VIP_TIER_POLICY.minProbability) return false;
+        if (odds !== null && (odds < VIP_TIER_POLICY.minOdds || odds > VIP_TIER_POLICY.maxOdds)) return false;
+        if ((VIP_TIER_POLICY.disallowedMarkets as readonly string[]).includes(market)) return false;
+        return true;
+    }
+    // paid
+    if (odds !== null) {
+        if (odds < PAID_TIER_POLICY.minOdds) return false;
+        if (edge === null || edge < PAID_TIER_POLICY.minEdge) return false;
+    } else {
+        // no odds => cannot prove positive edge; paid requires positive edge
+        return false;
+    }
+    return true;
+}
+
+export function rankPicksForTier(picks: PerMatchResult[], tier: TierName, options: RunAnalysisOptions = {}): PerMatchResult[] {
+    const filtered = picks.filter((p) => {
+        if ((p as { noPick?: boolean }).noPick) return false;
+        const odds = typeof p.pickOdds === 'number' && Number.isFinite(p.pickOdds) ? p.pickOdds : null;
+        if (options.minOdds !== undefined && odds !== null && odds < options.minOdds) return false;
+        if (options.maxOdds !== undefined && odds !== null && odds > options.maxOdds) return false;
+        const probability = normalizeProbability(p);
+        const edge = p.edge ?? computeEdge(probability, odds);
+        if (options.positiveEdgeOnly && (edge === null || edge <= 0)) return false;
+        return passesTierPolicy({ ...p, probability, edge }, tier);
+    });
+    return [...filtered].sort((a, b) => {
+        const pa = normalizeProbability(a); const pb = normalizeProbability(b);
+        const oa = typeof a.pickOdds === 'number' ? a.pickOdds : null;
+        const ob = typeof b.pickOdds === 'number' ? b.pickOdds : null;
+        const va = a.valueScore ?? computeValueScore(pa, oa);
+        const vb = b.valueScore ?? computeValueScore(pb, ob);
+        // ranking = expected value (probability x odds - 1), then confidence, then lower risk
+        if (vb !== null || va !== null) {
+            const dv = (vb ?? -Infinity) - (va ?? -Infinity);
+            if (dv !== 0) return dv;
+        }
+        if (pb !== pa) return pb - pa;
+        return RISK_RANK[a.risk] - RISK_RANK[b.risk];
+    });
+}
+
 /** In-code ranking (deterministic): sort by confidence desc, ties lower
  * risk first then higher odds; assign tiers greedily with a soft diversity
  * rule — Free up to FREE_COUNT, then VIP up to VIP_COUNT, then Paid up to
  * PAID_COUNT. Picks below MIN_TIP_CONFIDENCE get no tier and stay
  * unassigned; when fewer than 10 qualify the tiers are still filled in
  * Free → VIP → Paid order. */
-export function rankPicksInCode(picks: PerMatchResult[]): TierSplit {
-    const sorted = [...picks].sort(
-        (a, b) =>
-            b.confidence - a.confidence ||
-            RISK_RANK[a.risk] - RISK_RANK[b.risk] ||
-            (b.oddsScore ?? 0) - (a.oddsScore ?? 0),
-    );
+export function rankPicksInCode(picks: PerMatchResult[], options: RunAnalysisOptions = {}): TierSplit {
     const out: TierSplit = { free: [], vip: [], paid: [] };
-    let remaining = sorted.filter((pick) => pick.confidence >= MIN_TIP_CONFIDENCE);
-    const tierBudgets: Array<[keyof TierSplit, number]> = [
+    const used = new Set<string>();
+    const tierBudgets: Array<[TierName, number]> = [
         ['free', FREE_COUNT],
         ['vip', VIP_COUNT],
         ['paid', PAID_COUNT],
     ];
     for (const [tier, budget] of tierBudgets) {
-        if (remaining.length === 0) break;
+        const pool = picks.filter((p) => !used.has(p.matchId));
+        const ranked = rankPicksForTier(pool, tier, options);
         const chosen = selectDiverse(
-            remaining,
+            ranked,
             budget,
-            (pick) => pickKeyOf(pick.market, pick.selection),
-            (pick) => pick.confidence,
+            (pick) => pickMarketKeyOf(pick.market),
+            (pick) => normalizeProbability(pick),
+            DIVERSITY_MAX_SHARE,
         );
-        const chosenSet = new Set(chosen);
-        remaining = remaining.filter((pick) => !chosenSet.has(pick));
-        out[tier].push(...chosen.map((pick) => pick.matchId));
+        for (const pick of chosen) {
+            used.add(pick.matchId);
+            out[tier].push(pick.matchId);
+        }
     }
     return out;
 }
@@ -825,6 +1035,12 @@ function toRecommendation(p: PerMatchResult, tier: Tier): Recommendation {
         ...(p.selection ? { selection: p.selection } : {}),
         line: p.line,
         pickReason: p.pickReason,
+        ...(p.probability !== undefined ? { probability: p.probability } : {}),
+        ...(p.edge !== undefined ? { edge: p.edge } : {}),
+        ...(p.valueScore !== undefined ? { valueScore: p.valueScore } : {}),
+        ...(p.pickOdds !== undefined ? { pickOdds: p.pickOdds } : {}),
+        ...(p.oddsBookmakers !== undefined ? { oddsBookmakers: p.oddsBookmakers } : {}),
+        ...(p.oddsFetchedAt !== undefined ? { oddsFetchedAt: p.oddsFetchedAt } : {}),
     };
 }
 
@@ -880,6 +1096,7 @@ async function maybeCompleteRanking(
     db: SupabaseClient,
     date: string,
     analysisType: 'daily' | 'weekly',
+    options: RunAnalysisOptions = {},
 ): Promise<{ ranked: TierSplit; analysed: number }> {
     const row = await ensureAnalysisResultRow(db, date, analysisType);
     const { data } = await db
@@ -891,7 +1108,7 @@ async function maybeCompleteRanking(
         .filter((proposal) => !proposal.noPick)
         .map(pickFromProposal);
 
-    const split: TierSplit = picks.length > 0 ? rankPicksInCode(picks) : { free: [], vip: [], paid: [] };
+    const split: TierSplit = picks.length > 0 ? rankPicksInCode(picks, options) : { free: [], vip: [], paid: [] };
 
     const now = nowIso();
     const { error } = await db
@@ -915,12 +1132,19 @@ async function maybeCompleteRanking(
  * are excluded from future chunks (unless rerun). Proposals are stored in
  * analysis_results.proposals — matches are only written by the Approve
  * step. */
+export interface RunAnalysisOptions {
+    minOdds?: number;
+    maxOdds?: number;
+    positiveEdgeOnly?: boolean;
+}
+
 export async function processRunChunk(
     db: SupabaseClient,
     date: string,
     analysisType: 'daily' | 'weekly',
     rerun: boolean,
     maxMatches = MAX_MATCHES,
+    options: RunAnalysisOptions = {},
 ): Promise<RunChunkResult> {
     const apiKey = process.env.DEEPSEEK_API_KEY;
     if (!apiKey) throw new DeepSeekApiError(500, 'DEEPSEEK_API_KEY is not configured');
@@ -970,7 +1194,7 @@ export async function processRunChunk(
         deepseekCalls,
     };
     if (toDo.length === 0 || processedCount === 0) {
-        const complete = await maybeCompleteRanking(db, date, analysisType);
+        const complete = await maybeCompleteRanking(db, date, analysisType, options);
         return { state: 'complete', ...base, complete };
     }
     return { state: 'running', ...base };

@@ -103,6 +103,26 @@ interface SettlementResponse {
     error?: string;
 }
 
+interface AutoSettleLastResult {
+    checked?: number;
+    settled?: number;
+    won?: number;
+    lost?: number;
+    void?: number;
+    needsReview?: number;
+    leftPending?: Array<{ id: string; reason: string }>;
+    apiRequestsUsed?: number;
+    budgetStopped?: string | null;
+    dryRun?: boolean;
+    errors?: string[];
+}
+
+interface AutoSettleStatusResponse {
+    lastRunAt?: string | null;
+    lastResult?: AutoSettleLastResult | null;
+    error?: string;
+}
+
 /** Crest with a neutral initial fallback when the image is missing or fails. */
 function Crest({ src, name, className }: { src?: string; name: string; className?: string }) {
     if (!src) {
@@ -191,6 +211,8 @@ export default function MatchesPage() {
     const [settleMessage, setSettleMessage] = useState<string | null>(null);
     const [fixingLogos, setFixingLogos] = useState(false);
     const [logoMessage, setLogoMessage] = useState<string | null>(null);
+    const [autoSettleStatus, setAutoSettleStatus] = useState<AutoSettleStatusResponse | null>(null);
+    const [autoSettleRunning, setAutoSettleRunning] = useState(false);
 
     // Manual result entry (auto-graded from the score where possible).
     const [resultTarget, setResultTarget] = useState<MatchData | null>(null);
@@ -253,6 +275,19 @@ export default function MatchesPage() {
             await fetchMatches();
         }
         void initialize();
+    }, []);
+
+    useEffect(() => {
+        async function loadAutoSettle() {
+            try {
+                const res = await fetch('/api/admin/settle');
+                const data = (await res.json()) as AutoSettleStatusResponse;
+                if (res.ok) setAutoSettleStatus(data);
+            } catch {
+                // ignore
+            }
+        }
+        void loadAutoSettle();
     }, []);
 
     const fetchUnpublishedFixtures = useCallback(async () => {
@@ -627,6 +662,40 @@ export default function MatchesPage() {
         }
     };
 
+    const fetchAutoSettleStatus = async () => {
+        try {
+            const res = await fetch('/api/admin/settle');
+            const data = (await res.json()) as AutoSettleStatusResponse;
+            if (res.ok) setAutoSettleStatus(data);
+        } catch {
+            // ignore
+        }
+    };
+
+    const runAutoSettleNow = async () => {
+        setAutoSettleRunning(true);
+        setSettleMessage(null);
+        setErrorMsg(null);
+        try {
+            const res = await fetch('/api/admin/settle', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({}),
+            });
+            const data = (await res.json()) as Record<string, unknown> & { error?: string };
+            if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+            await fetchAutoSettleStatus();
+            await fetchMatches();
+            const settled = typeof data.settled === 'number' ? data.settled : 0;
+            const checked = typeof data.checked === 'number' ? data.checked : 0;
+            setSettleMessage(`Auto settle ran — checked ${checked}, settled ${settled}.`);
+        } catch (err) {
+            setErrorMsg(err instanceof Error ? err.message : 'Auto settle failed');
+        } finally {
+            setAutoSettleRunning(false);
+        }
+    };
+
     const fixMissingLogos = async () => {
         setFixingLogos(true);
         setLogoMessage(null);
@@ -985,6 +1054,15 @@ export default function MatchesPage() {
                                         {aiData.suggestedBet}
                                     </div>
                                 )}
+                                <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-zinc-600 dark:text-zinc-400">
+                                  <span><span className="font-semibold text-zinc-500">Market:</span> {aiData.market ? `${aiData.market}${aiData.selection ? ` · ${aiData.selection}` : ''}${aiData.line !== null && aiData.line !== undefined ? ` (${aiData.line})` : ''}` : '—'}</span>
+                                  <span><span className="font-semibold text-zinc-500">Probability:</span> {(aiData.probability ?? aiData.confidence ?? 0)}%</span>
+                                  <span><span className="font-semibold text-zinc-500">Odds:</span> {typeof aiData.pickOdds === 'number' ? aiData.pickOdds.toFixed(2) : 'odds not available'}</span>
+                                  <span><span className="font-semibold text-zinc-500">Edge:</span> {typeof aiData.edge === 'number' ? `${aiData.edge > 0 ? '+' : ''}${aiData.edge.toFixed(1)}pp` : '—'}</span>
+                                </div>
+                                {typeof (aiData as { pickReason?: string }).pickReason === 'string' && (aiData as { pickReason?: string }).pickReason && (
+                                  <p className="mt-1 text-[11px] text-indigo-600 dark:text-indigo-400"><span className="font-semibold">Why this market:</span> {(aiData as { pickReason?: string }).pickReason}</p>
+                                )}
                             </div>
                         ) : probs ? (
                             <div className="space-y-4">
@@ -1103,6 +1181,65 @@ export default function MatchesPage() {
                     </div>
                 </div>
             </div>
+
+            {/* Auto settle */}
+            <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 p-4 md:p-5 shadow-sm space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                        <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">Auto settle</h2>
+                        <p className="text-xs text-zinc-500 dark:text-zinc-400">Settles published tips automatically when fixtures are final.</p>
+                    </div>
+                    <button
+                        onClick={() => void runAutoSettleNow()}
+                        disabled={autoSettleRunning}
+                        className="flex items-center justify-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl transition-colors text-sm shadow-sm disabled:opacity-50"
+                    >
+                        <RefreshCw size={16} className={autoSettleRunning ? 'animate-spin' : undefined} />
+                        {autoSettleRunning ? 'Running…' : 'Run now'}
+                    </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-sm">
+                    <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/50 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-zinc-400">Last run</p>
+                        <p className="font-semibold text-zinc-900 dark:text-zinc-50">
+                            {autoSettleStatus?.lastRunAt ? new Date(autoSettleStatus.lastRunAt).toLocaleString() : 'Never'}
+                        </p>
+                    </div>
+                    <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/50 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-zinc-400">Checked</p>
+                        <p className="font-semibold text-zinc-900 dark:text-zinc-50">{autoSettleStatus?.lastResult?.checked ?? 0}</p>
+                    </div>
+                    <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/50 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-zinc-400">Settled</p>
+                        <p className="font-semibold text-zinc-900 dark:text-zinc-50">{autoSettleStatus?.lastResult?.settled ?? 0}</p>
+                    </div>
+                    <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/50 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-zinc-400">Needs review</p>
+                        <p className="font-semibold text-zinc-900 dark:text-zinc-50">{autoSettleStatus?.lastResult?.needsReview ?? 0}</p>
+                    </div>
+                    <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/50 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-zinc-400">API requests</p>
+                        <p className="font-semibold text-zinc-900 dark:text-zinc-50">{autoSettleStatus?.lastResult?.apiRequestsUsed ?? 0}</p>
+                    </div>
+                    <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/50 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-zinc-400">Budget</p>
+                        <p className="font-semibold text-zinc-900 dark:text-zinc-50">{autoSettleStatus?.lastResult?.budgetStopped ? 'Stopped' : 'OK'}</p>
+                    </div>
+                </div>
+                {autoSettleStatus?.lastResult?.budgetStopped && (
+                    <p className="text-xs text-amber-600 dark:text-amber-400">{autoSettleStatus.lastResult.budgetStopped}</p>
+                )}
+                {(autoSettleStatus?.lastResult?.leftPending?.length ?? 0) > 0 && (
+                    <div className="text-xs text-zinc-600 dark:text-zinc-400 space-y-1">
+                        <p className="font-semibold text-zinc-700 dark:text-zinc-300">Left pending</p>
+                        <ul className="list-disc pl-5 space-y-0.5">
+                            {autoSettleStatus?.lastResult?.leftPending?.slice(0, 10).map((item) => (
+                                <li key={`${item.id}-${item.reason}`}>{item.id}: {item.reason}</li>
+                            ))}
+                        </ul>
+                    </div>
+                )}
+            </section>
 
             {/* Error Toast */}
             {errorMsg && (

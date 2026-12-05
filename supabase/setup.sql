@@ -79,6 +79,8 @@ ALTER TABLE matches ADD COLUMN IF NOT EXISTS league_id bigint NULL;
 -- Settlement audit fields: who settled the pick and why.
 ALTER TABLE matches ADD COLUMN IF NOT EXISTS settled_by text NULL CHECK (settled_by IN ('auto', 'ai', 'admin'));
 ALTER TABLE matches ADD COLUMN IF NOT EXISTS settle_reason text NULL;
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS settled_at timestamptz NULL;
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS needs_review boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS matches_by_kickoff ON matches (kickoff);
 
 CREATE INDEX IF NOT EXISTS matches_by_tier ON matches (tier);
@@ -370,7 +372,9 @@ REVOKE ALL ON email_outbox FROM PUBLIC, anon, authenticated;
 CREATE TABLE IF NOT EXISTS sync_state (
     id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
     last_synced_at timestamptz NOT NULL,
-    results_synced_at timestamptz NULL
+    results_synced_at timestamptz NULL,
+    auto_settle_at timestamptz NULL,
+    auto_settle_result jsonb NULL
 );
 
 -- Access rules (same as the other tables: RLS enabled, no policies).
@@ -404,6 +408,8 @@ ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS message_id text NULL;
 -- The results-sync throttle marker must also exist on databases created
 -- before sync_state gained this column.
 ALTER TABLE sync_state ADD COLUMN IF NOT EXISTS results_synced_at timestamptz NULL;
+ALTER TABLE sync_state ADD COLUMN IF NOT EXISTS auto_settle_at timestamptz NULL;
+ALTER TABLE sync_state ADD COLUMN IF NOT EXISTS auto_settle_result jsonb NULL;
 
 -- Child references used by the admin retention cleanup. Only analysis_results
 -- and alerts are cleaned up; access_tokens, purchases, membership_requests,

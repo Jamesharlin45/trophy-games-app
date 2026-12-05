@@ -35,6 +35,8 @@ export interface MatchRow {
     league_id?: number | null;
     settled_by?: 'auto' | 'ai' | 'admin' | null;
     settle_reason?: string | null;
+    settled_at?: string | null;
+    needs_review?: boolean | null;
 }
 
 
