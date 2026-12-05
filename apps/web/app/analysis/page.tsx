@@ -46,6 +46,12 @@ interface MatchRecommendation {
   selection?: string;
   line?: number | null;
   pickReason?: string;
+  probability?: number;
+  edge?: number | null;
+  valueScore?: number | null;
+  pickOdds?: number | null;
+  oddsBookmakers?: number | null;
+  oddsFetchedAt?: string | null;
   leagueLogo?: string;
   homeTeamLogo?: string;
   awayTeamLogo?: string;
@@ -443,6 +449,9 @@ export default function AnalysisPage() {
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
   const [analysisType, setAnalysisType] = useState<'daily' | 'weekly'>('daily');
   const [matchesToAnalyse, setMatchesToAnalyse] = useState(10);
+  const [minOdds, setMinOdds] = useState('');
+  const [maxOdds, setMaxOdds] = useState('');
+  const [positiveEdgeOnly, setPositiveEdgeOnly] = useState(false);
   const [loading, setLoading] = useState(false);
   const [approving, setApproving] = useState(false);
   const [result, setResult] = useState<AnalysisResult | null>(null);
@@ -580,7 +589,15 @@ export default function AnalysisPage() {
         const res = await fetch('/api/analysis/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ date: selectedDate, analysisType, rerun, maxMatches: matchesToAnalyse }),
+          body: JSON.stringify({
+            date: selectedDate,
+            analysisType,
+            rerun,
+            maxMatches: matchesToAnalyse,
+            ...(minOdds.trim() !== '' ? { minOdds: Number(minOdds) } : {}),
+            ...(maxOdds.trim() !== '' ? { maxOdds: Number(maxOdds) } : {}),
+            positiveEdgeOnly,
+          }),
         });
 
         const data = (await res.json()) as RunAnalysisResponse;
@@ -881,6 +898,42 @@ export default function AnalysisPage() {
             />
           </div>
 
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Min odds</label>
+            <input
+              type="number"
+              min={1}
+              step={0.01}
+              value={minOdds}
+              onChange={(e) => setMinOdds(e.target.value)}
+              placeholder="e.g. 1.50"
+              className="w-28 px-3 py-2.5 rounded-xl border border-zinc-200 bg-zinc-50 focus:ring-2 focus:ring-indigo-500 outline-none dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-100 text-sm"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Max odds</label>
+            <input
+              type="number"
+              min={1}
+              step={0.01}
+              value={maxOdds}
+              onChange={(e) => setMaxOdds(e.target.value)}
+              placeholder="e.g. 3.00"
+              className="w-28 px-3 py-2.5 rounded-xl border border-zinc-200 bg-zinc-50 focus:ring-2 focus:ring-indigo-500 outline-none dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-100 text-sm"
+            />
+          </div>
+
+          <label className="flex items-center gap-2 pb-2 text-sm text-zinc-600 dark:text-zinc-300 select-none">
+            <input
+              type="checkbox"
+              checked={positiveEdgeOnly}
+              onChange={(e) => setPositiveEdgeOnly(e.target.checked)}
+              className="h-4 w-4 rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+            />
+            Only positive edge
+          </label>
+
           <button
             onClick={runAnalysis}
             disabled={loading}
@@ -1151,6 +1204,15 @@ export default function AnalysisPage() {
                         </div>
                         <h5 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">{rec.homeTeam} vs {rec.awayTeam}</h5>
                         <p className="text-xs text-zinc-400 mt-0.5">{rec.league} · {new Date(rec.timestamp).toLocaleString()}</p>
+                        <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-600 dark:text-zinc-400">
+                          <span><span className="font-semibold text-zinc-500">Market:</span> {marketLabel(rec.market, rec.selection, rec.line) ?? rec.market ?? '—'}</span>
+                          <span><span className="font-semibold text-zinc-500">Prob:</span> {(rec.probability ?? rec.confidence ?? 0)}%</span>
+                          <span><span className="font-semibold text-zinc-500">Odds:</span> {typeof rec.pickOdds === 'number' ? rec.pickOdds.toFixed(2) : 'odds not available'}</span>
+                          <span><span className="font-semibold text-zinc-500">Edge:</span> {typeof rec.edge === 'number' ? `${rec.edge > 0 ? '+' : ''}${rec.edge.toFixed(1)}pp` : '—'}</span>
+                        </div>
+                        {rec.pickReason && (
+                          <p className="mt-1 text-[11px] text-indigo-600 dark:text-indigo-400"><span className="font-semibold">Why this market:</span> {rec.pickReason}</p>
+                        )}
                         {rec.reasoning.length > 0 && (
                           <ul className="mt-2 space-y-1">
                             {rec.reasoning.map((r, i) => (

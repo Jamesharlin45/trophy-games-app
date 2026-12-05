@@ -40,6 +40,13 @@ export interface MatchData {
         market?: string;
         selection?: string;
         line?: number | null;
+        /** Stronger-pick / odds context (additive). */
+        probability?: number;
+        edge?: number | null;
+        valueScore?: number | null;
+        pickOdds?: number | null;
+        oddsBookmakers?: number | null;
+        oddsFetchedAt?: string | null;
     };
     odds?: {
         home: number;

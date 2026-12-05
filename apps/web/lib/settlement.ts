@@ -14,7 +14,9 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { nowIso } from '@/lib/db/dates';
-import { isFinalStatus } from '@/lib/match-utils';
+import { fetchFixtureResults, getRateLimitRemaining } from './api-football';
+import { fixtureIdFromExternalId, isFinalStatus } from './match-utils';
+import { recordAudit } from './db/audit';
 import type { MatchRow } from './db/types';
 import {
     gradePickDetailed,
@@ -356,6 +358,7 @@ export function settlementUpdates(
         is_history: true,
         settled_by: source,
         settle_reason: decision.reason,
+        settled_at: settlement.settledAt,
         details: { ...previous, settlement },
     };
 }
@@ -467,22 +470,396 @@ export async function settleSelectedMatches(
     return settleRows(db, rows, options, undefined);
 }
 
+const SETTLE_AFTER_MS = 105 * 60 * 1000;
+const NEEDS_REVIEW_AFTER_MS = 4 * 60 * 60 * 1000;
+const FINAL_STATUSES = new Set(['FT', 'AET', 'PEN']);
+const VOID_STATUSES = new Set(['PST', 'CANC', 'ABD', 'AWD', 'WO']);
+const API_FOOTBALL_BATCH_SIZE = 20;
+const BUDGET_MIN_REMAINING = 15;
+
+export interface AutoSettleOptions {
+    db: SupabaseClient;
+    now?: string | Date;
+    maxMatches?: number;
+    dryRun?: boolean;
+    matchIds?: string[];
+    aiClient?: SettlementAiClient | null;
+    useAi?: boolean;
+    budget?: SettlementAiBudget;
+    mode?: 'auto' | 'ai';
+    force?: boolean;
+}
+
+export interface AutoSettlePending {
+    id: string;
+    reason: string;
+}
+
+export interface AutoSettleResult {
+    checked: number;
+    settled: number;
+    won: number;
+    lost: number;
+    void: number;
+    needsReview: number;
+    leftPending: AutoSettlePending[];
+    apiRequestsUsed: number;
+    budgetStopped: string | null;
+    dryRun: boolean;
+    errors: string[];
+}
+
+function toNowMs(now?: string | Date): number {
+    if (now instanceof Date) return now.getTime();
+    if (typeof now === 'string') {
+        const parsed = Date.parse(now);
+        if (Number.isFinite(parsed)) return parsed;
+    }
+    return Date.now();
+}
+
+function hasPick(row: MatchRow): boolean {
+    const ai = row.ai_prediction;
+    const text = ai?.pick ?? ai?.suggestedBet ?? ai?.prediction ?? '';
+    return typeof text === 'string' && text.trim() !== '';
+}
+
+function chunk<T>(items: T[], size: number): T[][] {
+    const out: T[][] = [];
+    for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+    return out;
+}
+
+async function markNeedsReview(
+    db: SupabaseClient,
+    row: MatchRow,
+    reason: string,
+    dryRun: boolean,
+): Promise<boolean> {
+    if (row.needs_review === true) return false;
+    if (dryRun) return true;
+    const details = (row.details ?? {}) as Record<string, unknown>;
+    const { error } = await db
+        .from('matches')
+        .update({
+            needs_review: true,
+            settle_reason: reason.slice(0, 300),
+            details: { ...details, needsReview: { at: nowIso(), reason: reason.slice(0, 300) } },
+        })
+        .eq('id', row.id)
+        .or('result.is.null,result.eq.pending');
+    return !error;
+}
+
+function asSettlementSummary(result: AutoSettleResult, requested = 0): SettlementSummary {
+    return {
+        requested,
+        found: result.checked,
+        settled: result.settled,
+        skipped: Math.max(0, result.checked - result.settled - result.needsReview),
+        won: result.won,
+        lost: result.lost,
+        void: result.void,
+        aiUsed: 0,
+        aiStopped: result.budgetStopped,
+        errors: result.errors,
+        pending: result.leftPending.slice(0, 10).map((p) => ({ id: p.id, market: '(auto settle)', reason: p.reason })),
+    };
+}
+
 /**
- * Bulk "Settle all pending": every published finished tip without a result.
- * Uses the shared engine first and the AI fallback where needed.
+ * Auto-settle published matches. Canonical API used by the cron endpoint and
+ * admin "Run now" action: settlePendingMatches({ db, now, maxMatches, dryRun }).
+ * Also accepts the legacy (db, options, limit) signature for existing callers.
  */
 export async function settlePendingMatches(
-    db: SupabaseClient,
-    options: SettlementOptions = {},
-    limit = 200,
-): Promise<SettlementSummary> {
-    const { data, error } = await db
-        .from('matches')
-        .select('*')
-        .in('tier', ['free', 'paid', 'vip'])
-        .or('status.eq.Finished,status.eq.FT,status.eq.finished,is_history.eq.true')
-        .limit(Math.max(1, Math.min(500, limit)));
+    argsOrDb: AutoSettleOptions | SupabaseClient,
+    legacyOptions: SettlementOptions = {},
+    legacyLimit = 200,
+): Promise<SettlementSummary & AutoSettleResult> {
+    // Legacy signature: settlePendingMatches(db, options, limit)
+    if (typeof (argsOrDb as SupabaseClient).from === 'function') {
+        const db = argsOrDb as SupabaseClient;
+        const options = legacyOptions;
+        const limit = legacyLimit;
+        const result = await settlePendingMatchesInternal({
+            db,
+            maxMatches: limit,
+            aiClient: options.aiClient,
+            useAi: options.useAi,
+            budget: options.budget,
+            mode: options.mode,
+            force: options.force,
+            now: options.now,
+        });
+        return { ...asSettlementSummary(result, result.checked), ...result };
+    }
+
+    const args = argsOrDb as AutoSettleOptions;
+    const result = await settlePendingMatchesInternal(args);
+    return { ...asSettlementSummary(result, result.checked), ...result };
+}
+
+async function settlePendingMatchesInternal(args: AutoSettleOptions): Promise<AutoSettleResult> {
+    const db = args.db;
+    const nowMs = toNowMs(args.now);
+    const now = new Date(nowMs).toISOString();
+    const maxMatches = Math.max(1, Math.min(500, args.maxMatches ?? 200));
+    const dryRun = args.dryRun === true;
+    const budget = args.budget ?? createSettlementBudget(15);
+    // Requirement: never overwrite an admin result.
+    const force = false;
+
+    const result: AutoSettleResult = {
+        checked: 0,
+        settled: 0,
+        won: 0,
+        lost: 0,
+        void: 0,
+        needsReview: 0,
+        leftPending: [],
+        apiRequestsUsed: 0,
+        budgetStopped: null,
+        dryRun,
+        errors: [],
+    };
+
+    const selectedIds = args.matchIds && args.matchIds.length > 0
+        ? [...new Set(args.matchIds.map((id) => String(id).trim()).filter(Boolean))]
+        : null;
+
+    const queryResult = selectedIds
+        ? await db.from('matches').select('*').in('id', selectedIds).limit(maxMatches)
+        : await db
+            .from('matches')
+            .select('*')
+            .in('tier', ['free', 'paid', 'vip'])
+            .not('external_id', 'is', null)
+            .or('result.is.null,result.eq.pending')
+            .order('kickoff', { ascending: true })
+            .limit(maxMatches);
+
+    const { data, error } = queryResult;
     if (error) throw new Error(`Failed to load pending settlements: ${error.message}`);
-    const rows = ((data ?? []) as MatchRow[]).filter((row) => !hasResult(row) && row.settled_by !== 'admin');
-    return settleRows(db, rows, { mode: 'auto', ...options }, undefined);
+
+    const rows = ((data ?? []) as MatchRow[]).filter((row) => {
+        if (hasResult(row)) return false;
+        if (row.settled_by === 'admin') return false;
+        if (!row.external_id) return false;
+        if (!['free', 'paid', 'vip'].includes(row.tier ?? '')) return false;
+        if (!hasPick(row)) return false;
+        const kickoff = Date.parse(row.kickoff);
+        if (!Number.isFinite(kickoff)) return false;
+        return nowMs - kickoff >= SETTLE_AFTER_MS;
+    });
+
+    const candidates = args.matchIds && args.matchIds.length > 0
+        ? rows
+        : rows.filter((row) => row.needs_review !== true);
+
+    result.checked = candidates.length;
+    if (candidates.length === 0) {
+        result.budgetStopped = budget.stopped ? budget.stoppedReason : null;
+        return result;
+    }
+
+    // Group fixture ids into batches of 20 for fixtures?ids=id-id-...
+    const idToRows = new Map<number, MatchRow[]>();
+    for (const row of candidates) {
+        const fixtureId = fixtureIdFromExternalId(row.external_id);
+        if (fixtureId === null) {
+            result.leftPending.push({ id: row.external_id ?? row.id, reason: 'invalid external_id' });
+            continue;
+        }
+        const list = idToRows.get(fixtureId) ?? [];
+        list.push(row);
+        idToRows.set(fixtureId, list);
+    }
+
+    const fixtureIds = [...idToRows.keys()];
+    const fixturesById = new Map<number, Awaited<ReturnType<typeof fetchFixtureResults>>[number]>();
+    for (const batch of chunk(fixtureIds, API_FOOTBALL_BATCH_SIZE)) {
+        const remaining = getRateLimitRemaining();
+        if (remaining !== null && remaining < BUDGET_MIN_REMAINING) {
+            result.budgetStopped = `API-Football budget guard: ${remaining} requests remaining (< ${BUDGET_MIN_REMAINING})`;
+            break;
+        }
+        try {
+            const fixtures = await fetchFixtureResults(batch);
+            result.apiRequestsUsed += 1;
+            for (const fixture of fixtures) fixturesById.set(fixture.id, fixture);
+        } catch (err) {
+            result.apiRequestsUsed += 1;
+            result.errors.push(`fixtures ${batch.join('-')}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        const remainingAfter = getRateLimitRemaining();
+        if (remainingAfter !== null && remainingAfter < BUDGET_MIN_REMAINING) {
+            result.budgetStopped = `API-Football budget guard: ${remainingAfter} requests remaining (< ${BUDGET_MIN_REMAINING})`;
+            break;
+        }
+    }
+
+    for (const [fixtureId, rowsForFixture] of idToRows) {
+        const fixture = fixturesById.get(fixtureId);
+        for (const row of rowsForFixture) {
+            if (hasResult(row) || row.settled_by === 'admin') continue;
+
+            if (!fixture) {
+                const kickoff = Date.parse(row.kickoff);
+                if (Number.isFinite(kickoff) && nowMs - kickoff >= NEEDS_REVIEW_AFTER_MS) {
+                    const reason = 'Needs review: fixture not returned by API-Football after 4 hours';
+                    const marked = await markNeedsReview(db, row, reason, dryRun);
+                    if (marked) result.needsReview += 1;
+                    result.leftPending.push({ id: row.external_id ?? row.id, reason });
+                } else {
+                    result.leftPending.push({ id: row.external_id ?? row.id, reason: 'fixture not returned by API-Football' });
+                }
+                continue;
+            }
+
+            const status = (fixture.status || '').trim().toUpperCase();
+            const isFinal = FINAL_STATUSES.has(status);
+            const isVoid = VOID_STATUSES.has(status);
+
+            if (!isFinal && !isVoid) {
+                const kickoff = Date.parse(row.kickoff);
+                if (Number.isFinite(kickoff) && nowMs - kickoff >= NEEDS_REVIEW_AFTER_MS) {
+                    const reason = `Needs review: fixture status ${status || 'unknown'} not final after 4 hours`;
+                    const marked = await markNeedsReview(db, row, reason, dryRun);
+                    if (marked) result.needsReview += 1;
+                    result.leftPending.push({ id: row.external_id ?? row.id, reason });
+                } else {
+                    result.leftPending.push({ id: row.external_id ?? row.id, reason: `not finished (${status || 'unknown'})` });
+                }
+                continue;
+            }
+
+            const scores: MatchScores = {
+                home: fixture.homeScore,
+                away: fixture.awayScore,
+                htHome: fixture.htHomeScore ?? null,
+                htAway: fixture.htAwayScore ?? null,
+                stats: statisticsFromRow(row),
+            };
+
+            const decision = await decideSettlement(row, scores, {
+                mode: args.mode ?? 'auto',
+                useAi: args.useAi,
+                aiClient: args.aiClient,
+                budget,
+                now,
+                ...(isVoid ? { voidReason: status } : {}),
+            });
+            const updates = settlementUpdates(row, decision, scores, { now });
+            if (!updates) {
+                result.leftPending.push({ id: row.external_id ?? row.id, reason: decision.reason });
+                result.errors.push(`${row.external_id ?? row.id}: ${decision.reason}`);
+                continue;
+            }
+
+            updates.status = status;
+            updates.needs_review = false;
+            if (fixture.finalHomeScore !== null && fixture.finalAwayScore !== null) {
+                updates.score = `${fixture.finalHomeScore}-${fixture.finalAwayScore}`;
+            } else if (fixture.homeScore !== null && fixture.awayScore !== null) {
+                updates.score = `${fixture.homeScore}-${fixture.awayScore}`;
+            }
+
+            if (dryRun) {
+                result.settled += 1;
+                recordDecision({ won: 0, lost: 0, void: 0, aiUsed: 0 } as SettlementSummary, decision);
+                if (decision.outcome === 'won') result.won += 1;
+                else if (decision.outcome === 'lost') result.lost += 1;
+                else if (decision.outcome === 'void') result.void += 1;
+                continue;
+            }
+
+            // Atomic update: never overwrite admin result and only settle when still unresolved.
+            let updateQuery = db
+                .from('matches')
+                .update(updates)
+                .eq('id', row.id);
+            updateQuery = updateQuery.or('result.is.null,result.eq.pending').neq('settled_by', 'admin');
+            const { data: updated, error: updateError } = await updateQuery.select('id');
+
+            if (updateError) {
+                result.errors.push(`${row.external_id ?? row.id}: ${updateError.message}`);
+                continue;
+            }
+            if (!updated || updated.length === 0) {
+                // Another run/admin settled it first - idempotent no-op.
+                continue;
+            }
+
+            result.settled += 1;
+            if (decision.outcome === 'won') result.won += 1;
+            else if (decision.outcome === 'lost') result.lost += 1;
+            else if (decision.outcome === 'void') result.void += 1;
+
+            try {
+                await recordAudit(db, {
+                    action: 'settle',
+                    targetType: 'match',
+                    targetId: row.id,
+                    metadata: {
+                        externalId: row.external_id ?? undefined,
+                        outcome: decision.outcome,
+                        source: decision.source,
+                        status,
+                    },
+                });
+            } catch {
+                // Audit must not break settlement.
+            }
+
+            if (process.env.NOTIFY_ON_SETTLE === 'true') {
+                try {
+                    const { createAlert } = await import('./db/alerts');
+                    await createAlert(db, {
+                        title: `Tip settled: ${decision.outcome?.toUpperCase() ?? 'VOID'}`,
+                        body: `${row.home_team} vs ${row.away_team} — ${decision.reason}`.slice(0, 180),
+                        data: { matchId: row.external_id ?? row.id, outcome: decision.outcome, status },
+                    });
+                } catch {
+                    // Optional notification; settlement already persisted.
+                }
+            }
+        }
+    }
+
+    result.budgetStopped = result.budgetStopped ?? (budget.stopped ? budget.stoppedReason : null);
+    await recordAutoSettleRun(db, now, result);
+    return result;
+}
+
+async function recordAutoSettleRun(db: SupabaseClient, at: string, result: AutoSettleResult): Promise<void> {
+    const payload = {
+        auto_settle_at: at,
+        auto_settle_result: {
+            checked: result.checked,
+            settled: result.settled,
+            won: result.won,
+            lost: result.lost,
+            void: result.void,
+            needsReview: result.needsReview,
+            leftPending: result.leftPending.slice(0, 20),
+            apiRequestsUsed: result.apiRequestsUsed,
+            budgetStopped: result.budgetStopped,
+            dryRun: result.dryRun,
+            errors: result.errors.slice(0, 20),
+        },
+    };
+    try {
+        const { data, error } = await db
+            .from('sync_state')
+            .update(payload)
+            .eq('id', 1)
+            .select('id');
+        if (error) throw error;
+        if (!data || data.length === 0) {
+            await db.from('sync_state').upsert({ id: 1, last_synced_at: at, ...payload }, { onConflict: 'id' });
+        }
+    } catch {
+        // Status recording should not fail the settle run.
+    }
 }

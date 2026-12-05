@@ -178,6 +178,13 @@ export interface StoredProposal extends StructuredPickFields {
      * filtered out before ranking/approval. */
     noPick?: boolean;
     noPickReason?: string;
+    /** Stronger-pick / odds fields (additive). */
+    probability?: number;
+    edge?: number | null;
+    valueScore?: number | null;
+    pickOdds?: number | null;
+    oddsBookmakers?: number | null;
+    oddsFetchedAt?: string | null;
 }
 
 export interface Recommendation extends StructuredPickFields {
@@ -195,6 +202,13 @@ export interface Recommendation extends StructuredPickFields {
     risk?: 'low' | 'medium' | 'high';
     sources?: string[];
     pick?: string;
+    /** Stronger-pick / odds fields (additive). */
+    probability?: number;
+    edge?: number | null;
+    valueScore?: number | null;
+    pickOdds?: number | null;
+    oddsBookmakers?: number | null;
+    oddsFetchedAt?: string | null;
 }
 
 export interface RemovedMatch {
@@ -340,7 +354,7 @@ async function getAnalysisResultById(
 function predictionFieldsEqual(previous: Partial<AiPrediction>, next: AiPrediction): boolean {
     const keys: (keyof AiPrediction)[] = [
         'prediction', 'confidence', 'reasoning', 'suggestedBet', 'risk', 'sources', 'pick',
-        'market', 'selection', 'line',
+        'market', 'selection', 'line', 'probability', 'edge', 'valueScore', 'pickOdds', 'oddsBookmakers', 'oddsFetchedAt',
     ];
     return keys.every((key) => JSON.stringify(previous[key]) === JSON.stringify(next[key]));
 }
@@ -410,6 +424,12 @@ export async function publishRecommendation(
         ...(rec.market ? { market: rec.market } : {}),
         ...(rec.selection ? { selection: rec.selection } : {}),
         ...(rec.line !== undefined ? { line: rec.line } : {}),
+        ...(rec.probability !== undefined ? { probability: rec.probability } : {}),
+        ...(rec.edge !== undefined ? { edge: rec.edge } : {}),
+        ...(rec.valueScore !== undefined ? { valueScore: rec.valueScore } : {}),
+        ...(rec.pickOdds !== undefined ? { pickOdds: rec.pickOdds } : {}),
+        ...(rec.oddsBookmakers !== undefined ? { oddsBookmakers: rec.oddsBookmakers } : {}),
+        ...(rec.oddsFetchedAt !== undefined ? { oddsFetchedAt: rec.oddsFetchedAt } : {}),
         generatedAt: previous.generatedAt ?? options.now,
     };
     const unchanged = predictionFieldsEqual(previous, merged);

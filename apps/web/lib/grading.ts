@@ -203,8 +203,10 @@ export function pickText(pick: PickInput): string {
     let out = '';
     if (/correct\s*score|exact\s*score|resultado\s*exacto/.test(m)) {
         out = `Correct score ${s}`;
-    } else if (/ht\s*\/?\s*ft|half\s*time\s*\/?\s*full\s*time|mi[- ]?temps\s*\/?\s*fin/.test(m)) {
+    } else if (/^ht\s*\/?\s*ft$|half\s*time\s*\/?\s*full\s*time|mi[- ]?temps\s*\/?\s*fin/.test(m)) {
         out = `HT/FT ${s}`;
+    } else if (/result.*btts|btts.*result/.test(m)) {
+        out = `Result and BTTS ${s}`;
     } else if (/both\s*teams|btts/.test(m)) {
         out = `Both teams to score ${s}`;
     } else if (/double\s*chance/.test(m)) {
@@ -217,6 +219,18 @@ export function pickText(pick: PickInput): string {
         out = `${firstHalf}Team total ${s}${lineText ? ` ${lineText}` : ''}`;
     } else if (/win\s*to\s*nil|gagne\s*sans|gana\s*sin/.test(m)) {
         out = `Win to nil ${s}`;
+    } else if (/win\s*both\s*halves/.test(m)) {
+        out = `Win both halves ${s}`;
+    } else if (/win\s*either\s*half/.test(m)) {
+        out = `Win either half ${s}`;
+    } else if (/both\s*halves\s*goals|score\s*in\s*both\s*halves/.test(m)) {
+        out = `Both halves goals ${s}`;
+    } else if (/highest\s*scoring\s*half/.test(m)) {
+        out = `Highest scoring half ${s}`;
+    } else if (/exact\s*total\s*goals|total\s*goals\s*exact/.test(m)) {
+        out = `Exact total goals ${line !== null ? lineText : s}`;
+    } else if (/odd\s*even/.test(m)) {
+        out = `Odd even goals ${s}`;
     } else if (/clean\s*sheet|porte\s*inviol|porteria\s*a\s*cero/.test(m)) {
         out = `Clean sheet ${s}`;
     } else if (/corners?/.test(m)) {
@@ -225,10 +239,12 @@ export function pickText(pick: PickInput): string {
         out = `${firstHalf}Cards ${/under|moins|menos/.test(s.toLowerCase()) ? 'Under' : 'Over'} ${lineText}`;
     } else if (/over\s*\/?\s*under|total\s*goals|first\s*half\s*goals|\bo\/u\b/.test(m)) {
         out = `${firstHalf}${/under|moins|menos/.test(s.toLowerCase()) ? 'Under' : 'Over'} ${lineText}`;
-    } else if (/1x2|match\s*result|result|winner|moneyline/.test(m)) {
+    } else if (/^draw$/.test(m)) {
+        out = 'Draw';
+    } else if (/1x2|match\s*result|^result$|winner|moneyline/.test(m)) {
         out = `${firstHalf}${s || text}`;
     } else {
-        out = [market, selection].filter(Boolean).join(' ');
+        out = [market, selection, lineText].filter(Boolean).join(' ');
     }
     out = out.trim();
     return out !== '' ? out : text;
@@ -326,7 +342,8 @@ function gradeCore(
             return ungradable('HT/FT needs both half-time and full-time scores');
         }
         const htftText = text.replace(/^ht\s*ft\b/, '').trim();
-        const parts = htftText.split(/[/|]+|\s+-\s+|\s+/)
+        const normalized = htftText.replace(/_/g, ' ');
+        const parts = normalized.split(/[/|]+|\s+-\s+|\s+/)
             .map((part) => codeToSide(part) ?? sideOf(part, homeName, awayName))
             .filter((side): side is Side => side !== null);
         if (parts.length !== 2) return ungradable('HT/FT selection not recognised');
@@ -344,6 +361,71 @@ function gradeCore(
     const result = resultOf(home, away);
     const total = home + away;
     const ct = compact(text);
+
+    // --- Result and BTTS (needs FT result + both-teams-scored). ---
+    if (/result\s*(?:and|&|\+)\s*(?:btts|both\s*teams|gg)/.test(text) || /(?:btts|both\s*teams)\s*(?:and|&|\+)\s*result/.test(text)) {
+        const wantBtts = /\byes\b|\bgg\b/.test(text) && !/\bno\b|\bng\b/.test(text);
+        const side = sideOf(text.replace(/result\s*(?:and|&|\+)\s*(?:btts|both\s*teams(?:\s*to\s*score)?|gg)|(?:btts|both\s*teams(?:\s*to\s*score)?)\s*(?:and|&|\+)\s*result|\b(?:yes|no|gg|ng|btts|both\s*teams\s*to\s*score)\b/g, ' '), homeName, awayName)
+            ?? codeToSide(text.replace(/[^12xX\s]/g, ' ').trim());
+        if (!side) return ungradable('result and BTTS side not recognised');
+        const both = home > 0 && away > 0;
+        const resultOk = side === result;
+        const bttsOk = both === wantBtts;
+        return scored(`result ${side} & BTTS ${wantBtts ? 'yes' : 'no'} at ${home}-${away}`, resultOk && bttsOk ? 'won' : 'lost');
+    }
+
+    // --- Win either half / win both halves / both halves goals / highest scoring half (need HT). ---
+    if (/win\s*(?:either|any)\s*half|to\s*win\s*either\s*half/.test(text)) {
+        if (!validGoals(scores.htHome) || !validGoals(scores.htAway)) return ungradable('half-time score unavailable');
+        const side = sideOf(text.replace(/win\s*(?:either|any)\s*half|to\s*win\s*either\s*half/g, ' '), homeName, awayName);
+        if (side !== 'home' && side !== 'away') return ungradable('win either half side not recognised');
+        const shHome = home - scores.htHome;
+        const shAway = away - scores.htAway;
+        const wonFirst = side === 'home' ? scores.htHome > scores.htAway : scores.htAway > scores.htHome;
+        const wonSecond = side === 'home' ? shHome > shAway : shAway > shHome;
+        return scored(`${side} won either half (1H ${scores.htHome}-${scores.htAway}, 2H ${shHome}-${shAway})`, (wonFirst || wonSecond) ? 'won' : 'lost');
+    }
+    if (/win\s*both\s*halves|to\s*win\s*both\s*halves/.test(text)) {
+        if (!validGoals(scores.htHome) || !validGoals(scores.htAway)) return ungradable('half-time score unavailable');
+        const side = sideOf(text.replace(/win\s*both\s*halves|to\s*win\s*both\s*halves/g, ' '), homeName, awayName);
+        if (side !== 'home' && side !== 'away') return ungradable('win both halves side not recognised');
+        const shHome = home - scores.htHome;
+        const shAway = away - scores.htAway;
+        const wonFirst = side === 'home' ? scores.htHome > scores.htAway : scores.htAway > scores.htHome;
+        const wonSecond = side === 'home' ? shHome > shAway : shAway > shHome;
+        return scored(`${side} won both halves (1H ${scores.htHome}-${scores.htAway}, 2H ${shHome}-${shAway})`, (wonFirst && wonSecond) ? 'won' : 'lost');
+    }
+    if (/both\s*halves\s*goals|score\s*in\s*both\s*halves|to\s*score\s*in\s*both\s*halves/.test(text)) {
+        if (!validGoals(scores.htHome) || !validGoals(scores.htAway)) return ungradable('half-time score unavailable');
+        const side = sideOf(text.replace(/both\s*halves\s*goals|(?:to\s*)?score\s*in\s*both\s*halves/g, ' '), homeName, awayName);
+        if (side !== 'home' && side !== 'away') return ungradable('both halves goals side not recognised');
+        const first = side === 'home' ? scores.htHome : scores.htAway;
+        const second = side === 'home' ? (home - scores.htHome) : (away - scores.htAway);
+        return scored(`${side} scored in both halves (1H ${first}, 2H ${second})`, (first >= 1 && second >= 1) ? 'won' : 'lost');
+    }
+    if (/highest\s*scoring\s*half/.test(text)) {
+        if (!validGoals(scores.htHome) || !validGoals(scores.htAway)) return ungradable('half-time score unavailable');
+        const firstTotal = scores.htHome + scores.htAway;
+        const secondTotal = (home - scores.htHome) + (away - scores.htAway);
+        const actual = firstTotal > secondTotal ? 'first' : secondTotal > firstTotal ? 'second' : 'equal';
+        const wanted = /\bequal\b|\btie\b|\bdraw\b/.test(text) ? 'equal' : /\bsecond\b|\b2nd\b|\b2\b/.test(text) ? 'second' : 'first';
+        return scored(`highest scoring half ${wanted} (1H ${firstTotal}, 2H ${secondTotal})`, wanted === actual ? 'won' : 'lost');
+    }
+
+    // --- Exact total goals. ---
+    const exactTotal = text.match(/^(?:exact\s*total\s*goals|total\s*goals\s*exact|exact\s*goals)\s*[:\-]?\s*(\d+)$/);
+    if (exactTotal) {
+        const n = Number(exactTotal[1]);
+        return scored(`exact total goals ${n} vs ${total}`, n === total ? 'won' : 'lost');
+    }
+
+    // --- Odd / Even goals (explicit). ---
+    if (/^(?:odd\s*even\s*goals|total\s*goals\s*odd\s*even)\s+(odd|even)$/.test(text) || /^(?:odd|even)\s+goals?$/.test(text)) {
+        const m = text.match(/\b(odd|even)\b\s*$/);
+        const wantOdd = m ? m[1] === 'odd' : /\bodd\b/.test(text);
+        const odd = total % 2 === 1;
+        return scored(`${wantOdd ? 'odd' : 'even'} goals, total ${total}`, wantOdd === odd ? 'won' : 'lost');
+    }
 
     // --- Statistics: corners and cards (only with stored stats). ---
     if (/\bcorners?\b|\bcards?\b|cartons|tarjetas/.test(text)) {

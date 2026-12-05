@@ -1,14 +1,4 @@
-import { describe, expect, it } from 'bun:test';
-import {
-    createSettlementBudget,
-    decideSettlement,
-    prepareSettlement,
-    settlePendingMatches,
-    settleSelectedMatches,
-    settlementUpdates,
-    scoresFromRow,
-    type SettlementDecision,
-} from '../lib/settlement';
+import { describe, expect, it, mock } from 'bun:test';
 import {
     SettlementAiFatalError,
     type SettlementAiClient,
@@ -16,7 +6,48 @@ import {
     type SettlementAiResult,
 } from '../lib/settlement-ai';
 import type { MatchRow } from '../lib/db/types';
+import type { SettlementDecision } from '../lib/settlement';
 import { createFakeDb } from './helpers/fake-supabase';
+import { ApiFootballError } from '../lib/api-football-key';
+
+type FixtureResult = {
+    id: number;
+    status: string;
+    homeScore: number | null;
+    awayScore: number | null;
+    htHomeScore: number | null;
+    htAwayScore: number | null;
+    finalHomeScore: number | null;
+    finalAwayScore: number | null;
+};
+
+let fixtureResults: FixtureResult[] = [];
+let remainingBudget: number | null = 100;
+
+// Keep every api-football export present: bun's mock.module is process-global,
+// so an incomplete mock breaks unrelated test files when test order changes.
+mock.module('../lib/api-football', () => ({
+    ApiFootballError,
+    getApiFootballKey: () => 'test-key',
+    fetchFixtureResults: mock(async (_ids: number[]) => fixtureResults),
+    getRateLimitRemaining: mock(() => remainingBudget),
+    fetchFixtures: mock(async (_date: string) => []),
+    fetchFixturesDetailed: mock(async (_date: string) => ({ fixtures: [], rateLimitRemaining: null })),
+    searchTeamLogo: mock(async (_name: string) => null),
+    extractApiFootballErrors: () => [] as string[],
+    readApiFootballResponse: mock(async () => ({})),
+    TEAM_SEARCH_MIN_REMAINING: 15,
+}));
+
+const {
+    createSettlementBudget,
+    decideSettlement,
+    prepareSettlement,
+    settlePendingMatches,
+    settleSelectedMatches,
+    settlementUpdates,
+    scoresFromRow,
+} = await import('../lib/settlement');
 
 function row(overrides: Partial<MatchRow> & { id: string }): MatchRow & Record<string, unknown> {
     return {
@@ -261,35 +292,38 @@ describe('settleSelectedMatches', () => {
     });
 });
 
-describe('settlePendingMatches', () => {
-    it('only settles published finished tips without a result', async () => {
-        const ungradable = { prediction: 'Mystery market', confidence: 0.2, reasoning: [], generatedAt: '2026-01-01T00:00:00.000Z' };
+describe('settlePendingMatches (legacy compatibility)', () => {
+    it('settles eligible pending matches via API-Football results', async () => {
+        fixtureResults = [
+            { id: 101, status: 'FT', homeScore: 2, awayScore: 1, htHomeScore: 1, htAwayScore: 0, finalHomeScore: 2, finalAwayScore: 1 },
+            { id: 102, status: 'FT', homeScore: 1, awayScore: 1, htHomeScore: 0, htAwayScore: 0, finalHomeScore: 1, finalAwayScore: 1 },
+        ];
+        remainingBudget = 100;
         const fake = createFakeDb({
             matches: [
-                row({ id: 'p1', tier: 'vip' }),
-                row({ id: 'p2', tier: 'paid', ai_prediction: ungradable }),
-                row({ id: 'p3', tier: 'free', result: 'win', settled_by: 'auto' }),
-                row({ id: 'p4', tier: 'unassigned' }),
-                row({ id: 'p5', tier: 'vip', status: 'NS' }),
+                row({ id: 'p1', external_id: 'af-101', tier: 'vip', kickoff: '2026-01-01T12:00:00.000Z' }),
+                row({ id: 'p2', external_id: 'af-102', tier: 'paid', kickoff: '2026-01-01T12:00:00.000Z', ai_prediction: { prediction: 'Draw', confidence: 0.5, reasoning: [], generatedAt: '2026-01-01T00:00:00.000Z' } }),
+                row({ id: 'p3', external_id: 'af-103', tier: 'free', result: 'win', settled_by: 'auto', kickoff: '2026-01-01T12:00:00.000Z' }),
+                row({ id: 'p4', external_id: 'af-104', tier: 'unassigned', kickoff: '2026-01-01T12:00:00.000Z' }),
             ],
         });
-        const ai = stubClient({ outcome: 'won', reason: 'AI settled.', model: 'test' });
 
-        const summary = await settlePendingMatches(fake.client, {
-            aiClient: ai,
-            budget: createSettlementBudget(15),
-        }, 50);
+        const summary = await settlePendingMatches(fake.client, { aiClient: null }, 50);
 
         expect(summary.found).toBe(2);
         expect(summary.settled).toBe(2);
         expect(summary.won).toBe(2);
-        expect(summary.aiUsed).toBe(1);
-        expect(ai.calls).toHaveLength(1);
+        expect(summary.void).toBe(0);
+        const rows = fake.rows('matches') as Array<MatchRow & Record<string, unknown>>;
+        expect(rows.find((r) => r.id === 'p1')?.result).toBe('win');
+        expect(rows.find((r) => r.id === 'p2')?.result).toBe('win');
     });
 
     it('does not touch admin-settled rows', async () => {
+        fixtureResults = [];
+        remainingBudget = 100;
         const fake = createFakeDb({
-            matches: [row({ id: 'p6', tier: 'vip', result: 'win', settled_by: 'admin' })],
+            matches: [row({ id: 'p6', external_id: 'af-106', tier: 'vip', result: 'win', settled_by: 'admin', kickoff: '2026-01-01T12:00:00.000Z' })],
         });
         const summary = await settlePendingMatches(fake.client, { useAi: false }, 50);
         expect(summary.found).toBe(0);
@@ -313,6 +347,7 @@ describe('decision and update building', () => {
         expect(updates!.result).toBe('win');
         expect(updates!.settled_by).toBe('ai');
         expect(updates!.settle_reason).toBe('AI reason.');
+        expect(updates!.settled_at).toBe('2026-01-02T00:00:00.000Z');
         const details = updates!.details as Record<string, unknown>;
         const settlement = details.settlement as Record<string, unknown>;
         expect(settlement.outcome).toBe('won');

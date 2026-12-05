@@ -33,6 +33,9 @@ export async function POST(req: Request) {
             analysisType?: 'daily' | 'weekly';
             rerun?: boolean;
             maxMatches?: number;
+            minOdds?: number;
+            maxOdds?: number;
+            positiveEdgeOnly?: boolean;
         };
         if (!body.date) {
             return NextResponse.json({ error: 'Missing date' }, { status: 400 });
@@ -44,6 +47,11 @@ export async function POST(req: Request) {
             body.analysisType ?? 'daily',
             body.rerun ?? false,
             resolveMaxMatches(body.maxMatches),
+            {
+                minOdds: typeof body.minOdds === 'number' && Number.isFinite(body.minOdds) ? body.minOdds : undefined,
+                maxOdds: typeof body.maxOdds === 'number' && Number.isFinite(body.maxOdds) ? body.maxOdds : undefined,
+                positiveEdgeOnly: body.positiveEdgeOnly === true,
+            },
         );
         return NextResponse.json(outcome);
     } catch (error) {

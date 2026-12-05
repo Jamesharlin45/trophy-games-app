@@ -1,20 +1,16 @@
 import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
-import { settleMatches } from '@/lib/settle';
+import { settlePendingMatches } from '@/lib/settlement';
 import { isCronRequestAuthorized } from '@/lib/cron-auth';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
-// GET /api/cron/settle — settle finished `af-*` picks from past matches.
-// Same cron auth as /api/cron/sync (fail closed without CRON_SECRET) and
-// intentionally not behind the Basic Auth in proxy.ts.
+// GET /api/cron/settle — auto-settle published matches using API-Football.
+// Auth: Authorization: Bearer <CRON_SECRET> (constant-time compare), GET only.
 export async function GET(req: Request) {
-    if (!process.env.CRON_SECRET) {
-        return NextResponse.json({ error: 'CRON_SECRET is not configured' }, { status: 503 });
-    }
     if (!isCronRequestAuthorized(req)) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const db = createDb();
@@ -23,8 +19,8 @@ export async function GET(req: Request) {
     }
 
     try {
-        const settle = await settleMatches(db);
-        return NextResponse.json({ ok: true, settle });
+        const result = await settlePendingMatches({ db, now: new Date().toISOString() });
+        return NextResponse.json({ ok: true, ...result });
     } catch (error) {
         console.error('[Cron Settle] Settlement failed:', error);
         return NextResponse.json(

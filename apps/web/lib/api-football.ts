@@ -46,13 +46,16 @@ export interface ApiFootballFixture {
 }
 
 /** Fixture reduced to what result settlement needs: status, the 90-minute
- * score (`score.fulltime`, used for grading) and the final score (`goals`,
- * which includes extra time but not penalties, used for display). */
+ * score (`score.fulltime`, used for grading), the half-time score
+ * (`score.halftime`), and the final score (`goals`, which includes extra
+ * time but not penalties, used for display). */
 export interface ApiFootballFixtureResult {
     id: number;
     status: string;
     homeScore: number | null;
     awayScore: number | null;
+    htHomeScore: number | null;
+    htAwayScore: number | null;
     finalHomeScore: number | null;
     finalAwayScore: number | null;
 }
@@ -82,6 +85,7 @@ interface RawFixtureResult {
     };
     goals?: { home?: number | null; away?: number | null };
     score?: {
+        halftime?: { home?: number | null; away?: number | null };
         fulltime?: { home?: number | null; away?: number | null };
     };
 }
@@ -305,6 +309,8 @@ export async function fetchFixturesDetailed(date: string): Promise<FixturesFetch
 function toFixtureResult(f: RawFixtureResult): ApiFootballFixtureResult {
     const home = f.score?.fulltime?.home;
     const away = f.score?.fulltime?.away;
+    const htHome = f.score?.halftime?.home;
+    const htAway = f.score?.halftime?.away;
     const finalHome = f.goals?.home;
     const finalAway = f.goals?.away;
     return {
@@ -312,6 +318,8 @@ function toFixtureResult(f: RawFixtureResult): ApiFootballFixtureResult {
         status: f.fixture?.status?.short ?? '',
         homeScore: typeof home === 'number' ? home : null,
         awayScore: typeof away === 'number' ? away : null,
+        htHomeScore: typeof htHome === 'number' ? htHome : null,
+        htAwayScore: typeof htAway === 'number' ? htAway : null,
         finalHomeScore: typeof finalHome === 'number' ? finalHome : (typeof home === 'number' ? home : null),
         finalAwayScore: typeof finalAway === 'number' ? finalAway : (typeof away === 'number' ? away : null),
     };
