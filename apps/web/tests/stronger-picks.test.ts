@@ -67,13 +67,14 @@ describe('tier policy', () => {
   });
 });
 
-describe('no-bet / no fill', () => {
-  it('does not fill tier when no candidate passes thresholds', () => {
+describe('forced fill', () => {
+  it('fills one tier when a single candidate misses every threshold', () => {
+    // Thresholds are preferences: the match is still assigned to exactly one
+    // tier instead of being dropped.
     const split = rankPicksInCode([
       pick({ matchId: 'a', market: '1x2', selection: 'home', line: null, confidence: 55, probability: 55, pickOdds: 1.8 }), // too low for free/vip, no edge for paid
     ]);
-    expect(split.free).toEqual([]);
-    expect(split.vip).toEqual([]);
-    expect(split.paid).toEqual([]);
+    const assigned = [...split.free, ...split.vip, ...split.paid];
+    expect(assigned).toEqual(['a']);
   });
 });

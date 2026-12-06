@@ -27,6 +27,25 @@ interface LogoSet {
   awayTeamLogo?: string;
 }
 
+interface StoredCandidate {
+  pick: string;
+  confidence: number;
+  risk: 'low' | 'medium' | 'high';
+  suggestedBet: string;
+  reasoning: string[];
+  sources: string[];
+  market?: string;
+  selection?: string;
+  line?: number | null;
+  pickReason?: string;
+  probability?: number;
+  edge?: number | null;
+  valueScore?: number | null;
+  pickOdds?: number | null;
+  source?: 'ai' | 'odds-fallback';
+  fitScore?: number;
+}
+
 interface MatchRecommendation {
   matchId: string;
   homeTeam: string;
@@ -52,12 +71,39 @@ interface MatchRecommendation {
   pickOdds?: number | null;
   oddsBookmakers?: number | null;
   oddsFetchedAt?: string | null;
+  source?: 'ai' | 'odds-fallback';
+  forced?: boolean;
+  forcedReason?: string;
+  fitScore?: number;
+  alternatives?: StoredCandidate[];
   leagueLogo?: string;
   homeTeamLogo?: string;
   awayTeamLogo?: string;
 }
 
 type Tier = 'free' | 'vip' | 'paid';
+
+interface TierQuotaCount {
+  target: number;
+  actual: number;
+  forced: number;
+}
+
+interface TierQuotaReport {
+  free: TierQuotaCount;
+  vip: TierQuotaCount;
+  paid: TierQuotaCount;
+  total: TierQuotaCount;
+  shortfalls: Array<{ tier: Tier; target: number; actual: number; reason: string }>;
+  analysed: number;
+  poolSize: number;
+}
+
+interface AnalysisConfig {
+  quotas: { free: number; vip: number; paid: number; total: number };
+  maxMatches: number;
+  maxMatchesLimit: number;
+}
 
 interface TierSplit {
   free: string[];
@@ -105,7 +151,7 @@ interface RunReport {
   skipped: number;
   /** DeepSeek API calls made across the run. */
   deepseekCalls: number;
-  complete?: { ranked: TierSplit; analysed: number };
+  complete?: { ranked: TierSplit; analysed: number; quota: TierQuotaReport };
 }
 
 interface ProposedPick {
@@ -132,7 +178,7 @@ interface RunAnalysisResponse {
   excludedStarted?: number;
   skipped?: number;
   deepseekCalls?: number;
-  complete?: { ranked: TierSplit; analysed: number };
+  complete?: { ranked: TierSplit; analysed: number; quota: TierQuotaReport };
   error?: string;
 }
 
@@ -162,6 +208,13 @@ interface AppVisibility {
 
 interface PublishingCheck {
   date: string;
+  analysis?: {
+    status: string;
+    free: TierQuotaCount;
+    vip: TierQuotaCount;
+    paid: TierQuotaCount;
+    total: TierQuotaCount;
+  };
   tiers: TierCounts;
   withPrediction: TierCounts;
   routeCounts: AppVisibility;
@@ -180,6 +233,7 @@ interface PublishingCheck {
 
 interface ApproveResponse {
   success?: boolean;
+  verified?: boolean;
   applied?: number;
   report?: PublishReportEntry[];
   skipped?: PublishReportEntry[];
@@ -449,6 +503,12 @@ export default function AnalysisPage() {
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
   const [analysisType, setAnalysisType] = useState<'daily' | 'weekly'>('daily');
   const [matchesToAnalyse, setMatchesToAnalyse] = useState(10);
+  const [analysisConfig, setAnalysisConfig] = useState<AnalysisConfig>({
+    quotas: { free: 3, vip: 3, paid: 4, total: 10 },
+    maxMatches: 10,
+    maxMatchesLimit: 30,
+  });
+  const [adjusting, setAdjusting] = useState<string | null>(null);
   const [minOdds, setMinOdds] = useState('');
   const [maxOdds, setMaxOdds] = useState('');
   const [positiveEdgeOnly, setPositiveEdgeOnly] = useState(false);
@@ -533,7 +593,12 @@ export default function AnalysisPage() {
   const fetchResultForDate = useCallback(async () => {
     try {
       const res = await fetch(`/api/analysis?date=${selectedDate}`);
-      const data = await res.json();
+      const data = await res.json() as AnalysisResult & { config?: AnalysisConfig };
+      const config = data?.config;
+      if (config) {
+        setAnalysisConfig(config);
+        setMatchesToAnalyse((current) => Math.min(config.maxMatchesLimit, Math.max(config.quotas.total, current)));
+      }
       if (data && data._id) {
         setResult(data);
       } else {
@@ -720,6 +785,9 @@ export default function AnalysisPage() {
         const detail = data.resultError ?? data.error ?? (failedCount > 0 ? `${failedCount} match update(s) failed` : 'Approval failed');
         throw new Error(detail);
       }
+      if (data.verified === false) {
+        throw new Error('Approval did not verify every match update — refresh the publishing check before relying on this split.');
+      }
 
       const skippedCount = data.skipped?.length ?? 0;
       setSuccess(`Approved! ${data.applied ?? 0} matches published.${skippedCount > 0 ? ` Skipped ${skippedCount} (already kicked off or have results).` : ''}`);
@@ -756,6 +824,9 @@ export default function AnalysisPage() {
         const detail = data.resultError ?? data.error ?? (failedCount > 0 ? `${failedCount} match update(s) failed` : 'Approval failed');
         throw new Error(detail);
       }
+      if (data.verified === false) {
+        throw new Error('Approval did not verify every match update — refresh the publishing check before relying on this split.');
+      }
 
       const skippedCount = data.skipped?.length ?? 0;
       setSuccess(`Approved! ${data.applied ?? 0} selected matches published.${skippedCount > 0 ? ` Skipped ${skippedCount} (already kicked off or have results).` : ''}`);
@@ -768,6 +839,44 @@ export default function AnalysisPage() {
       await fetchPublishingCheck(result.date);
     } finally {
       setApproving(false);
+    }
+  };
+
+  const adjustPick = async (matchId: string, action: 'move' | 'replace', targetTier?: Tier) => {
+    if (!result) return;
+    setAdjusting(`${matchId}:${action}`);
+    setError(null);
+    try {
+      const res = await fetch('/api/analysis/adjust', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          resultId: result._id,
+          matchId,
+          action,
+          ...(targetTier ? { targetTier } : {}),
+        }),
+      });
+      const data = await res.json() as {
+        error?: string;
+        free?: MatchRecommendation[];
+        vip?: MatchRecommendation[];
+        paid?: MatchRecommendation[];
+      };
+      if (!res.ok) throw new Error(data.error || 'Adjust failed');
+      setResult((prev) => prev ? {
+        ...prev,
+        freeRecommendations: data.free ?? prev.freeRecommendations,
+        vipRecommendations: data.vip ?? prev.vipRecommendations,
+        paidRecommendations: data.paid ?? prev.paidRecommendations,
+      } : prev);
+      setSuccess(action === 'move'
+        ? `Moved ${matchId} to ${targetTier}.`
+        : `Replaced ${matchId} with its next-best candidate.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to adjust pick');
+    } finally {
+      setAdjusting(null);
     }
   };
 
@@ -886,13 +995,15 @@ export default function AnalysisPage() {
             <label className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Matches to analyse</label>
             <input
               type="number"
-              min={1}
-              max={30}
+              min={analysisConfig.quotas.total}
+              max={analysisConfig.maxMatchesLimit}
               step={1}
               value={matchesToAnalyse}
               onChange={(e) => {
                 const n = e.target.valueAsNumber;
-                setMatchesToAnalyse(Number.isFinite(n) ? Math.min(30, Math.max(1, Math.floor(n))) : 10);
+                setMatchesToAnalyse(Number.isFinite(n)
+                  ? Math.min(analysisConfig.maxMatchesLimit, Math.max(analysisConfig.quotas.total, Math.floor(n)))
+                  : analysisConfig.maxMatches);
               }}
               className="w-28 px-3 py-2.5 rounded-xl border border-zinc-200 bg-zinc-50 focus:ring-2 focus:ring-indigo-500 outline-none dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-100 text-sm"
             />
@@ -1037,6 +1148,18 @@ export default function AnalysisPage() {
           ))}
         </div>
 
+        {publishCheck?.analysis && (
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-1">
+            <p className="text-sm font-semibold text-zinc-800 dark:text-zinc-100">
+              Analysis split ({publishCheck.analysis.status}): Free {publishCheck.analysis.free.actual}/{publishCheck.analysis.free.target} · VIP {publishCheck.analysis.vip.actual}/{publishCheck.analysis.vip.target} · Paid {publishCheck.analysis.paid.actual}/{publishCheck.analysis.paid.target}
+              {publishCheck.analysis.total.forced > 0 ? ` · ${publishCheck.analysis.total.forced} forced` : ''}
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              These are the stored picks Approve will publish; the tier counts below are the rows already tagged in matches.
+            </p>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
           <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/50 p-3">
             <p className="font-semibold text-zinc-800 dark:text-zinc-100">
@@ -1142,12 +1265,33 @@ export default function AnalysisPage() {
             {runReport.complete && (
               <>
                 <RunStat label="Excluded (started)" value={runReport.excludedStarted} />
-                <RunStat label="Free" value={runReport.complete.ranked.free.length} />
-                <RunStat label="VIP" value={runReport.complete.ranked.vip.length} />
-                <RunStat label="Paid" value={runReport.complete.ranked.paid.length} />
+                <RunStat label="Free" value={`${runReport.complete.quota.free.actual}/${runReport.complete.quota.free.target}`} />
+                <RunStat label="VIP" value={`${runReport.complete.quota.vip.actual}/${runReport.complete.quota.vip.target}`} />
+                <RunStat label="Paid" value={`${runReport.complete.quota.paid.actual}/${runReport.complete.quota.paid.target}`} />
+                <RunStat label="Forced picks" value={runReport.complete.quota.total.forced} />
+                <RunStat label="Pool size" value={runReport.complete.quota.poolSize} />
               </>
             )}
           </div>
+          {runReport.complete && runReport.complete.quota.total.forced > 0 && (
+            <div className="rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20 px-4 py-3 text-sm text-amber-700 dark:text-amber-400 flex items-start gap-2">
+              <AlertTriangle size={16} className="shrink-0 mt-0.5" />
+              <span>
+                {runReport.complete.quota.total.forced} pick(s) were forced to fill a quota because no candidate met that tier&apos;s preferred thresholds.
+                They are honest picks with their real probability, risk and odds.
+              </span>
+            </div>
+          )}
+          {runReport.complete && runReport.complete.quota.shortfalls.length > 0 && (
+            <ul className="space-y-1">
+              {runReport.complete.quota.shortfalls.map((entry) => (
+                <li key={entry.tier} className="text-xs text-amber-600 dark:text-amber-400 flex items-start gap-2">
+                  <AlertTriangle size={12} className="shrink-0 mt-0.5" />
+                  <span><span className="font-semibold capitalize">{entry.tier}</span> short ({entry.actual}/{entry.target}): {entry.reason}</span>
+                </li>
+              ))}
+            </ul>
+          )}
           {runReport.noPicks.length > 0 && (
             <ul className="space-y-1">
               {runReport.noPicks.map((entry) => (
@@ -1179,14 +1323,26 @@ export default function AnalysisPage() {
             <h3 className="text-lg font-bold text-zinc-900 dark:text-zinc-50">Proposed Split</h3>
             {(['free', 'vip', 'paid'] as const).map((tier) => {
               const recs = result[`${tier}Recommendations`];
-              if (recs.length === 0) return null;
+              const target = analysisConfig.quotas[tier];
+              const forced = recs.filter((rec) => rec.forced === true).length;
               const cfg = typeConfig[tier];
               return (
                 <div key={tier} className="bg-white dark:bg-zinc-900/50 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 space-y-3">
                   <h4 className="flex items-center gap-2 text-base font-bold text-zinc-900 dark:text-zinc-50">
                     <cfg.icon size={18} className={cfg.textColor} />
-                    {cfg.label} ({recs.length})
+                    {cfg.label} ({recs.length}/{target})
+                    {forced > 0 && (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide bg-amber-100 text-amber-700 border border-amber-200 dark:bg-amber-500/10 dark:text-amber-400 dark:border-amber-500/20">
+                        {forced} forced
+                      </span>
+                    )}
                   </h4>
+                  {forced > 0 && (
+                    <p className="text-xs text-amber-600 dark:text-amber-400 flex items-start gap-2">
+                      <AlertTriangle size={12} className="shrink-0 mt-0.5" />
+                      This quota was filled with {forced} forced pick(s) that missed the tier&apos;s preferred thresholds. They keep their real probability and odds.
+                    </p>
+                  )}
                   <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
                     {recs.map((rec) => (
                       <div
@@ -1195,12 +1351,24 @@ export default function AnalysisPage() {
                       >
                         <div className="flex items-center justify-between gap-2 mb-1">
                           <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">{rec.pick ?? rec.suggestedBet}</span>
-                          <span className={cn(
-                            "px-2 py-0.5 rounded text-[10px] font-medium border",
-                            riskConfig[rec.risk ?? rec.riskLevel ?? 'medium'].color
-                          )}>
-                            {rec.risk ?? rec.riskLevel ?? 'medium'}
-                          </span>
+                          <div className="flex items-center gap-1">
+                            {rec.source === 'odds-fallback' && (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide bg-sky-100 text-sky-700 border border-sky-200 dark:bg-sky-500/10 dark:text-sky-400 dark:border-sky-500/20">
+                                odds fallback
+                              </span>
+                            )}
+                            {rec.forced && (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide bg-amber-100 text-amber-700 border border-amber-200 dark:bg-amber-500/10 dark:text-amber-400 dark:border-amber-500/20">
+                                forced
+                              </span>
+                            )}
+                            <span className={cn(
+                              "px-2 py-0.5 rounded text-[10px] font-medium border",
+                              riskConfig[rec.risk ?? rec.riskLevel ?? 'medium'].color
+                            )}>
+                              {rec.risk ?? rec.riskLevel ?? 'medium'}
+                            </span>
+                          </div>
                         </div>
                         <h5 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">{rec.homeTeam} vs {rec.awayTeam}</h5>
                         <p className="text-xs text-zinc-400 mt-0.5">{rec.league} · {new Date(rec.timestamp).toLocaleString()}</p>
@@ -1210,6 +1378,33 @@ export default function AnalysisPage() {
                           <span><span className="font-semibold text-zinc-500">Odds:</span> {typeof rec.pickOdds === 'number' ? rec.pickOdds.toFixed(2) : 'odds not available'}</span>
                           <span><span className="font-semibold text-zinc-500">Edge:</span> {typeof rec.edge === 'number' ? `${rec.edge > 0 ? '+' : ''}${rec.edge.toFixed(1)}pp` : '—'}</span>
                         </div>
+                        {rec.forced && rec.forcedReason && (
+                          <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400"><span className="font-semibold">Forced:</span> {rec.forcedReason}</p>
+                        )}
+                        {result.status === 'verified' && (
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            {(['free', 'vip', 'paid'] as const).filter((other) => other !== tier).map((other) => (
+                              <button
+                                key={other}
+                                onClick={() => adjustPick(rec.matchId, 'move', other)}
+                                disabled={adjusting !== null}
+                                className="px-2 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-[10px] font-semibold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-50"
+                              >
+                                Move to {typeConfig[other].label}
+                              </button>
+                            ))}
+                            <button
+                              onClick={() => adjustPick(rec.matchId, 'replace')}
+                              disabled={adjusting !== null || (rec.alternatives ?? []).length === 0}
+                              className="px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 disabled:opacity-50"
+                            >
+                              Replace with 2nd best
+                            </button>
+                            {adjusting?.startsWith(`${rec.matchId}:`) && (
+                              <Loader2 size={12} className="animate-spin text-zinc-400" />
+                            )}
+                          </div>
+                        )}
                         {rec.pickReason && (
                           <p className="mt-1 text-[11px] text-indigo-600 dark:text-indigo-400"><span className="font-semibold">Why this market:</span> {rec.pickReason}</p>
                         )}

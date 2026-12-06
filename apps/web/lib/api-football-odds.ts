@@ -10,7 +10,7 @@
  * Never logs keys. No odds are invented.
  */
 import { ApiFootballError, getApiFootballKey, readApiFootballResponse, getRateLimitRemaining } from './api-football';
-import type { PickMarket } from './pick-market';
+import { PICK_MARKETS, type PickMarket } from './pick-market';
 
 const BASE_URL = 'https://v3.football.api-sports.io';
 const ODDS_TTL_MS = 3 * 60 * 60 * 1000;
@@ -345,28 +345,13 @@ export async function getOddsForPick(
   return base;
 }
 
-/** Fetch and resolve odds for a specific pick (fetches fixture odds once per fixture via cache). */
-export async function fetchAndResolvePickOdds(
-  fixtureId: number,
-  market: PickMarket,
-  selection: string,
-  line: number | null,
-  preferredBookmakerId?: number,
-): Promise<PickOddsResult> {
-  // Use a dedicated cache that stores bookmakers
+/** Fetch bookmakers once per fixture (3h cache) so every candidate of a match
+ * can be priced without extra API requests. */
+export async function getFixtureBookmakers(fixtureId: number): Promise<OddsBookmaker[] | null> {
   const key = fixtureId;
   const cached = fullOddsCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) {
-    const { pickOdds, oddsBookmakers } = resolveOddsForPick(cached.bookmakers, market, selection, line, preferredBookmakerId);
-    return { pickOdds, oddsBookmakers, oddsFetchedAt: cached.fetchedAt, marketOdds1x2: extract1x2Odds(cached.bookmakers, preferredBookmakerId) };
-  }
-  if (inflightFull.has(key)) {
-    const bookmakers = await inflightFull.get(key);
-    if (!bookmakers) return { pickOdds: null, oddsBookmakers: 0, oddsFetchedAt: new Date().toISOString(), marketOdds1x2: null };
-    const { pickOdds, oddsBookmakers } = resolveOddsForPick(bookmakers, market, selection, line, preferredBookmakerId);
-    const fetchedAt = fullOddsCache.get(key)?.fetchedAt ?? new Date().toISOString();
-    return { pickOdds, oddsBookmakers, oddsFetchedAt: fetchedAt, marketOdds1x2: extract1x2Odds(bookmakers, preferredBookmakerId) };
-  }
+  if (cached && cached.expiresAt > Date.now()) return cached.bookmakers;
+  if (inflightFull.has(key)) return inflightFull.get(key) ?? null;
   const p = (async () => {
     const bookmakers = await fetchBookmakersForFixture(fixtureId);
     if (bookmakers) {
@@ -376,13 +361,229 @@ export async function fetchAndResolvePickOdds(
   })();
   inflightFull.set(key, p);
   try {
-    const bookmakers = await p;
-    if (!bookmakers) return { pickOdds: null, oddsBookmakers: 0, oddsFetchedAt: new Date().toISOString(), marketOdds1x2: null };
-    const { pickOdds, oddsBookmakers } = resolveOddsForPick(bookmakers, market, selection, line, preferredBookmakerId);
-    return { pickOdds, oddsBookmakers, oddsFetchedAt: fullOddsCache.get(key)?.fetchedAt ?? new Date().toISOString(), marketOdds1x2: extract1x2Odds(bookmakers, preferredBookmakerId) };
+    return await p;
   } finally {
     inflightFull.delete(key);
   }
+}
+
+/** Fetch and resolve odds for a specific pick (fetches fixture odds once per fixture via cache). */
+export async function fetchAndResolvePickOdds(
+  fixtureId: number,
+  market: PickMarket,
+  selection: string,
+  line: number | null,
+  preferredBookmakerId?: number,
+): Promise<PickOddsResult> {
+  const bookmakers = await getFixtureBookmakers(fixtureId);
+  if (!bookmakers) {
+    return { pickOdds: null, oddsBookmakers: 0, oddsFetchedAt: new Date().toISOString(), marketOdds1x2: null };
+  }
+  const { pickOdds, oddsBookmakers } = resolveOddsForPick(bookmakers, market, selection, line, preferredBookmakerId);
+  const fetchedAt = fullOddsCache.get(fixtureId)?.fetchedAt ?? new Date().toISOString();
+  return { pickOdds, oddsBookmakers, oddsFetchedAt: fetchedAt, marketOdds1x2: extract1x2Odds(bookmakers, preferredBookmakerId) };
+}
+
+/** Result of choosing a fallback pick straight from the bookmaker odds. */
+export interface FallbackOddsPick {
+  market: PickMarket;
+  selection: string;
+  line: number | null;
+  odds: number;
+  /** Margin-removed implied probability, 0-100. */
+  probability: number;
+  bookmakers: number;
+}
+
+/** Markets where a numeric line separates independent two-way groups and is
+ * therefore part of the group key. Correct-score/exact-total markets list all
+ * outcomes in one bet, so their line is not a group separator. */
+const LINE_GROUP_MARKETS: ReadonlySet<PickMarket> = new Set<PickMarket>([
+  'total_goals',
+  'first_half_goals',
+  'team_total',
+  'asian_handicap',
+]);
+
+function numericLine(text: string): number | null {
+  const match = text.match(/(-?\d+(?:\.\d+)?)/);
+  if (!match) return null;
+  const value = Number(match[1]);
+  return Number.isFinite(value) ? value : null;
+}
+
+/** Map one raw API-Football value to our market selection vocabulary. */
+function fallbackOutcome(
+  market: PickMarket,
+  betName: string,
+  rawValue: string,
+  handicap: string | null | undefined,
+): { selection: string; line: number | null } | null {
+  const value = norm(rawValue);
+  const bet = norm(betName);
+  switch (market) {
+    case '1x2':
+    case 'first_half_result':
+    case 'draw':
+      // The `draw` market only offers a single yes/no question: only the draw
+      // outcome is a real answer, never home/away.
+      if (market === 'draw') {
+        return value === 'draw' || value === 'x' || value === 'yes'
+          ? { selection: 'yes', line: null }
+          : null;
+      }
+      if (value === 'home') return { selection: 'home', line: null };
+      if (value === 'away') return { selection: 'away', line: null };
+      if (value === 'draw' || value === 'x') return { selection: 'draw', line: null };
+      return null;
+    case 'double_chance':
+      if (value === 'home/draw' || value === '1x' || value === '1/draw') return { selection: '1X', line: null };
+      if (value === 'draw/away' || value === 'x2' || value === 'draw/2') return { selection: 'X2', line: null };
+      if (value === 'home/away' || value === '12' || value === '1/2') return { selection: '12', line: null };
+      return null;
+    case 'draw_no_bet':
+      if (value === 'home') return { selection: 'home', line: null };
+      if (value === 'away') return { selection: 'away', line: null };
+      return null;
+    case 'total_goals':
+    case 'first_half_goals': {
+      const line = numericLine(value);
+      if (line === null) return null;
+      if (value.startsWith('over')) return { selection: 'over', line };
+      if (value.startsWith('under')) return { selection: 'under', line };
+      return null;
+    }
+    case 'btts':
+      if (value === 'yes') return { selection: 'yes', line: null };
+      if (value === 'no') return { selection: 'no', line: null };
+      return null;
+    case 'team_total': {
+      const line = numericLine(value);
+      if (line === null) return null;
+      const home = bet.includes('home');
+      if (value.startsWith('over')) return { selection: home ? 'home_over' : 'away_over', line };
+      if (value.startsWith('under')) return { selection: home ? 'home_under' : 'away_under', line };
+      return null;
+    }
+    case 'win_to_nil': {
+      if (value === 'home') return { selection: 'home', line: null };
+      if (value === 'away') return { selection: 'away', line: null };
+      if (value === 'yes') return { selection: bet.includes('home') ? 'home' : 'away', line: null };
+      return null;
+    }
+    case 'asian_handicap': {
+      if (value !== 'home' && value !== 'away') return null;
+      const handicapLine = handicap ? Number(handicap) : null;
+      const line = handicapLine !== null && Number.isFinite(handicapLine) ? handicapLine : numericLine(value);
+      if (line === null) return null;
+      return { selection: value, line };
+    }
+    case 'correct_score': {
+      const match = rawValue.match(/(\d+)\s*[:\-]\s*(\d+)/);
+      if (!match) return null;
+      return { selection: `${match[1]}-${match[2]}`, line: null };
+    }
+    case 'win_either_half':
+    case 'win_both_halves':
+    case 'both_halves_goals':
+      if (value === 'home') return { selection: 'home', line: null };
+      if (value === 'away') return { selection: 'away', line: null };
+      return null;
+    case 'highest_scoring_half':
+      if (value === '1st half' || value === 'first half') return { selection: 'first', line: null };
+      if (value === '2nd half' || value === 'second half') return { selection: 'second', line: null };
+      if (value === 'draw' || value === 'equal') return { selection: 'equal', line: null };
+      return null;
+    case 'ht_ft': {
+      const map: Record<string, string> = {
+        'home/home': 'home_home', 'home/draw': 'home_draw', 'home/away': 'home_away',
+        'draw/home': 'draw_home', 'draw/draw': 'draw_draw', 'draw/away': 'draw_away',
+        'away/home': 'away_home', 'away/draw': 'away_draw', 'away/away': 'away_away',
+      };
+      const selection = map[value];
+      return selection ? { selection, line: null } : null;
+    }
+    case 'exact_total_goals': {
+      const n = Number(value.replace(/[^\d]/g, ''));
+      return Number.isInteger(n) && n >= 0 && n <= 20 ? { selection: String(n), line: n } : null;
+    }
+    case 'odd_even_goals':
+      if (value === 'odd') return { selection: 'odd', line: null };
+      if (value === 'even') return { selection: 'even', line: null };
+      return null;
+    case 'result_and_btts': {
+      const map: Record<string, string> = {
+        'home/yes': 'home_yes', 'home/no': 'home_no',
+        'away/yes': 'away_yes', 'away/no': 'away_no',
+        'draw/yes': 'draw_yes', 'draw/no': 'draw_no',
+      };
+      const selection = map[value];
+      return selection ? { selection, line: null } : null;
+    }
+    default:
+      return null;
+  }
+}
+
+/** Choose the fallback pick directly from bookmaker odds: remove the margin
+ * within each outcome group and keep the highest implied probability. Never
+ * returns a value that was not present in the odds feed. */
+export function bestOddsFallbackPick(
+  bookmakers: OddsBookmaker[],
+  preferredBookmakerId?: number,
+): FallbackOddsPick | null {
+  const groups = new Map<string, { market: PickMarket; line: number | null; bookmakers: number; outcomes: Map<string, { selection: string; line: number | null; odds: number[] }> }>();
+
+  for (const market of PICK_MARKETS) {
+    const found = findBetForMarket(bookmakers, market, preferredBookmakerId);
+    if (!found) continue;
+    for (const value of found.values) {
+      const outcome = fallbackOutcome(market, found.betName, value.value, value.handicap);
+      if (!outcome) continue;
+      const groupLine = LINE_GROUP_MARKETS.has(market) ? outcome.line : null;
+      const groupKey = `${market}|${norm(found.betName)}|${groupLine ?? ''}`;
+      let group = groups.get(groupKey);
+      if (!group) {
+        group = { market, line: groupLine, bookmakers: found.bookmakersCount, outcomes: new Map() };
+        groups.set(groupKey, group);
+      }
+      const outcomeKey = `${outcome.selection}|${outcome.line ?? ''}`;
+      let entry = group.outcomes.get(outcomeKey);
+      if (!entry) {
+        entry = { selection: outcome.selection, line: outcome.line, odds: [] };
+        group.outcomes.set(outcomeKey, entry);
+      }
+      entry.odds.push(value.odd);
+    }
+  }
+
+  let best: FallbackOddsPick | null = null;
+  for (const group of groups.values()) {
+    if (group.outcomes.size < 2) continue;
+    const priced: Array<{ selection: string; line: number | null; odds: number }> = [];
+    for (const entry of group.outcomes.values()) {
+      const medianOdd = median(entry.odds);
+      if (medianOdd === null) continue;
+      priced.push({ selection: entry.selection, line: entry.line, odds: medianOdd });
+    }
+    if (priced.length < 2) continue;
+    const impliedSum = priced.reduce((sum, item) => sum + 1 / item.odds, 0);
+    if (!Number.isFinite(impliedSum) || impliedSum <= 0) continue;
+    for (const item of priced) {
+      const probability = (1 / item.odds / impliedSum) * 100;
+      if (best === null || probability > best.probability) {
+        best = {
+          market: group.market,
+          selection: item.selection,
+          line: item.line,
+          odds: item.odds,
+          probability: Math.round(probability * 100) / 100,
+          bookmakers: group.bookmakers,
+        };
+      }
+    }
+  }
+  return best;
 }
 
 interface FullOddsCacheEntry { bookmakers: OddsBookmaker[]; fetchedAt: string; expiresAt: number; }
