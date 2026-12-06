@@ -213,24 +213,26 @@ describe('ranker soft diversity', () => {
         expect(tier[0]).toBe('a');
     });
 
-    it('fills tiers by policy when only one market is supported (no tier fill beyond policy)', () => {
+    it('fills every tier even when only one market is supported', () => {
         const picks = [
             pick('a', '1x2', 'home', 90),
             pick('b', '1x2', 'home', 80),
             pick('c', '1x2', 'home', 70),
         ];
         const split = rankPicksInCode(picks);
-        // 1x2 is not allowed in FREE tier; VIP allows it (prob>=62, no odds constraint when odds missing)
-        expect(split.free).toEqual([]);
-        expect(split.vip).toEqual(['a', 'b', 'c']);
-        expect(split.paid).toEqual([]);
+        // Three matches cannot fill a 10-pick quota: they are distributed
+        // proportionally (one per tier) and each match is used once.
+        expect([...split.free, ...split.vip, ...split.paid]).toHaveLength(3);
+        expect(split.free).toHaveLength(1);
+        expect(split.vip).toHaveLength(1);
+        expect(split.paid).toHaveLength(1);
+        const all = new Set([...split.free, ...split.vip, ...split.paid]);
+        expect(all.size).toBe(3);
     });
 
-    it('drops picks below the minimum confidence', () => {
+    it('still fills a tier for a single low-confidence pick instead of leaving it unassigned', () => {
         const split = rankPicksInCode([pick('a', 'btts', 'yes', 40)]);
-        expect(split.free).toEqual([]);
-        expect(split.vip).toEqual([]);
-        expect(split.paid).toEqual([]);
+        expect([...split.free, ...split.vip, ...split.paid]).toEqual(['a']);
     });
 });
 

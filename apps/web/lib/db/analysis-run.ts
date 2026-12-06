@@ -20,7 +20,16 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { nowIso } from '@/lib/db/dates';
 import { TRENDING_LEAGUES, TRENDING_LEAGUE_IDS } from '@trophy-games/shared';
-import { mapAnalysisResult, type AnalysisResult, type AnalysisResultRow, type Recommendation, type StoredProposal } from './analysis';
+import {
+    getAnalysisResultById,
+    mapAnalysisResult,
+    type AnalysisResult,
+    type AnalysisResultRow,
+    type PickSource,
+    type Recommendation,
+    type StoredCandidatePick,
+    type StoredProposal,
+} from './analysis';
 import type { MatchRow } from './types';
 import {
     formatPickLabel,
@@ -32,13 +41,48 @@ import {
     type PickMarket,
     type ValidatedPick,
 } from '../pick-market';
-import { fetchAndResolvePickOdds, getPreferredBookmakerId, budgetAllowsRequest } from '../api-football-odds';
+import {
+    bestOddsFallbackPick,
+    budgetAllowsRequest,
+    extract1x2Odds,
+    getFixtureBookmakers,
+    getPreferredBookmakerId,
+    resolveOddsForPick,
+    type FallbackOddsPick,
+    type OddsBookmaker,
+} from '../api-football-odds';
 
-// --- Tier split constants (top of this file) ---
-export const FREE_COUNT = 3;
-export const VIP_COUNT = 3;
-export const PAID_COUNT = 4;
+// --- Tier quota constants (top of this file) ---
+// Every completed run publishes EXACTLY these counts whenever enough matches
+// exist. Thresholds below are preferences that add a fit bonus, not gates.
+function envQuota(name: string, fallback: number): number {
+    const raw = process.env[name]?.trim();
+    if (raw === undefined || raw === '') return fallback;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
+}
+
+export const FREE_QUOTA = envQuota('ANALYSIS_QUOTA_FREE', 3);
+export const VIP_QUOTA = envQuota('ANALYSIS_QUOTA_VIP', 3);
+export const PAID_QUOTA = envQuota('ANALYSIS_QUOTA_PAID', 4);
+export const TOTAL_QUOTA = FREE_QUOTA + VIP_QUOTA + PAID_QUOTA;
+
+// Backwards-compatible names used by older call sites/tests.
+export const FREE_COUNT = FREE_QUOTA;
+export const VIP_COUNT = VIP_QUOTA;
+export const PAID_COUNT = PAID_QUOTA;
 export const MIN_TIP_CONFIDENCE = 55;
+
+/** Target counts for the three tiers, in display order. */
+export interface TierQuotas {
+    free: number;
+    vip: number;
+    paid: number;
+}
+
+export function exactTierQuotas(): TierQuotas {
+    return { free: FREE_QUOTA, vip: VIP_QUOTA, paid: PAID_QUOTA };
+}
 
 // Tier policy (stronger-picks): used to accept/reject a candidate for a tier.
 export const FREE_TIER_POLICY = {
@@ -64,9 +108,9 @@ export const DIVERSITY_MAX_SHARE = 0.4;
 export const MAX_CANDIDATES_PER_MATCH = 5;
 
 // Max matches analysed per run — the page's default "Matches to analyse".
-export const MAX_MATCHES = 10;
-// Hard cap for the user-supplied "Matches to analyse" page value (1..30).
-export const MAX_MATCHES_LIMIT = 30;
+export const MAX_MATCHES = Math.max(TOTAL_QUOTA, 10);
+// Hard cap for the user-supplied "Matches to analyse" page value.
+export const MAX_MATCHES_LIMIT = Math.max(TOTAL_QUOTA, 30);
 
 const CHUNK_SIZE = 3; // max matches analysed per run-endpoint request — one parallel wave under the 60s limit
 const PARALLEL_WORKERS = 3; // 3 workers => each request is a wave of CHUNK_SIZE
@@ -89,6 +133,31 @@ export interface TierSplit {
     paid: string[];
 }
 
+/** Per-tier target vs actual counts for one completed run. */
+export interface TierQuotaCount {
+    target: number;
+    actual: number;
+    forced: number;
+}
+
+export interface TierQuotaReport {
+    free: TierQuotaCount;
+    vip: TierQuotaCount;
+    paid: TierQuotaCount;
+    total: TierQuotaCount;
+    /** Tiers that could not reach their quota, with the concrete reason. */
+    shortfalls: Array<{ tier: TierName; target: number; actual: number; reason: string }>;
+    /** Matches analysed / matches available in the extended pool. */
+    analysed: number;
+    poolSize: number;
+}
+
+export interface CompleteRunPayload {
+    ranked: TierSplit;
+    analysed: number;
+    quota: TierQuotaReport;
+}
+
 export interface CandidateBet {
     market: PickMarket;
     selection: string;
@@ -98,7 +167,8 @@ export interface CandidateBet {
     pick: string;
 }
 
-export interface PerMatchResult {
+/** One candidate that can be assigned to a tier. */
+export interface CandidatePick {
     matchId: string;
     pick: string;
     confidence: number;
@@ -124,6 +194,20 @@ export interface PerMatchResult {
     pickOdds?: number | null;
     oddsBookmakers?: number | null;
     oddsFetchedAt?: string | null;
+    /** 'ai' for analyst/verifier output, 'odds-fallback' for the odds pick. */
+    source?: PickSource;
+    /** Fit score for the tier profile this candidate represents. */
+    fitScore?: number;
+}
+
+export interface PerMatchResult extends CandidatePick {
+    forced?: boolean;
+    forcedReason?: string;
+    assignedTier?: TierName;
+    /** Best candidate produced for each tier profile. */
+    tierProfiles?: Partial<Record<TierName, CandidatePick>>;
+    /** Other candidates for the match (second-best and beyond). */
+    alternatives?: CandidatePick[];
 }
 
 export interface NoPickEntry {
@@ -144,7 +228,7 @@ export interface RunChunkResult {
     skipped: number;
     /** DeepSeek API calls made during this request. */
     deepseekCalls: number;
-    complete?: { ranked: TierSplit; analysed: number };
+    complete?: CompleteRunPayload;
 }
 
 class DeepSeekApiError extends Error {
@@ -512,6 +596,60 @@ export function parseVerifierPick(
     return { status: 'valid', pick: { ...pick, probability: Math.max(0, Math.min(100, prob)) } };
 }
 
+/** Analyst output: the chosen best pick plus every valid candidate from the
+ * new { candidates, best } response shape. */
+export interface ParsedAnalystOutput {
+    best: ParsedPickOutcome;
+    candidates: PerMatchResult[];
+}
+
+function candidateKey(pick: Pick<PerMatchResult, 'market' | 'selection' | 'line'>): string {
+    return `${pick.market ?? ''}:${pick.selection ?? ''}:${pick.line ?? ''}`;
+}
+
+/** Parse the analyst response into a best pick and a de-duplicated candidate
+ * list. Invalid candidates are skipped; an explicit "No pick" is preserved. */
+export function parseAnalystCandidates(
+    content: string | null | undefined,
+    row: MatchRow,
+): ParsedAnalystOutput {
+    const best = parseAnalystPick(content, row);
+    const candidates: PerMatchResult[] = [];
+    const seen = new Set<string>();
+    const add = (pick: PerMatchResult): void => {
+        const key = candidateKey(pick);
+        if (seen.has(key)) return;
+        seen.add(key);
+        candidates.push({ ...pick, source: pick.source ?? 'ai' });
+    };
+    if (best.status === 'valid') add(best.pick);
+
+    if (typeof content === 'string' && content.trim() !== '') {
+        const obj = extractJsonObject(content);
+        if (obj && Array.isArray(obj.candidates)) {
+            for (const raw of obj.candidates) {
+                if (!isRecord(raw)) continue;
+                const normalized: Record<string, unknown> = { ...raw };
+                if (typeof normalized.probability === 'number' && typeof normalized.confidence !== 'number') {
+                    normalized.confidence = normalized.probability;
+                }
+                const parsed = parseStructuredPick(normalized);
+                if (parsed.status !== 'valid') continue;
+                const pick = pickFromValidated(parsed.pick, rowAnchor(row));
+                const probability = typeof normalized.probability === 'number'
+                    ? normalized.probability
+                    : pick.confidence;
+                add({
+                    ...pick,
+                    probability: Math.max(0, Math.min(100, probability)),
+                    source: 'ai',
+                });
+            }
+        }
+    }
+    return { best, candidates };
+}
+
 // --- Match analysis with web search (per match: analyst + verifier) ---
 
 export function computeEdge(probability: number, odds: number | null | undefined): number | null {
@@ -525,20 +663,14 @@ export function computeValueScore(probability: number, odds: number | null | und
     return Math.round(((probability / 100) * odds - 1) * 10000) / 10000;
 }
 
-function proposalFromPick(pick: PerMatchResult): StoredProposal {
+function toStoredCandidate(pick: CandidatePick): StoredCandidatePick {
     return {
-        matchId: pick.matchId,
         pick: pick.pick,
         confidence: pick.confidence,
         risk: pick.risk,
         suggestedBet: pick.suggestedBet,
         reasoning: pick.reasoning,
         sources: pick.sources.slice(0, MAX_SOURCES_PER_PICK),
-        homeTeam: pick.homeTeam,
-        awayTeam: pick.awayTeam,
-        league: pick.league,
-        timestamp: pick.timestamp,
-        oddsScore: pick.oddsScore,
         ...(pick.market ? { market: pick.market } : {}),
         ...(pick.selection ? { selection: pick.selection } : {}),
         line: pick.line,
@@ -549,6 +681,57 @@ function proposalFromPick(pick: PerMatchResult): StoredProposal {
         ...(pick.pickOdds !== undefined ? { pickOdds: pick.pickOdds } : {}),
         ...(pick.oddsBookmakers !== undefined ? { oddsBookmakers: pick.oddsBookmakers } : {}),
         ...(pick.oddsFetchedAt !== undefined ? { oddsFetchedAt: pick.oddsFetchedAt } : {}),
+        ...(pick.source !== undefined ? { source: pick.source } : {}),
+        ...(pick.fitScore !== undefined ? { fitScore: pick.fitScore } : {}),
+    };
+}
+
+export function candidateFromStored(candidate: StoredCandidatePick, anchor: CandidatePick): CandidatePick {
+    return {
+        ...anchor,
+        pick: candidate.pick,
+        confidence: candidate.confidence,
+        risk: candidate.risk,
+        suggestedBet: candidate.suggestedBet,
+        reasoning: candidate.reasoning,
+        sources: candidate.sources,
+        market: candidate.market ?? null,
+        selection: candidate.selection ?? null,
+        line: candidate.line ?? null,
+        pickReason: candidate.pickReason ?? candidate.suggestedBet,
+        probability: candidate.probability,
+        edge: candidate.edge ?? null,
+        valueScore: candidate.valueScore ?? null,
+        pickOdds: candidate.pickOdds ?? null,
+        oddsBookmakers: candidate.oddsBookmakers ?? null,
+        oddsFetchedAt: candidate.oddsFetchedAt ?? null,
+        source: candidate.source,
+        fitScore: candidate.fitScore,
+    };
+}
+
+function proposalFromPick(pick: PerMatchResult): StoredProposal {
+    return {
+        ...toStoredCandidate(pick),
+        matchId: pick.matchId,
+        homeTeam: pick.homeTeam,
+        awayTeam: pick.awayTeam,
+        league: pick.league,
+        timestamp: pick.timestamp,
+        oddsScore: pick.oddsScore,
+        ...(pick.forced !== undefined ? { forced: pick.forced } : {}),
+        ...(pick.forcedReason !== undefined ? { forcedReason: pick.forcedReason } : {}),
+        ...(pick.assignedTier !== undefined ? { assignedTier: pick.assignedTier } : {}),
+        ...(pick.tierProfiles
+            ? {
+                tierProfiles: {
+                    ...(pick.tierProfiles.free ? { free: toStoredCandidate(pick.tierProfiles.free) } : {}),
+                    ...(pick.tierProfiles.vip ? { vip: toStoredCandidate(pick.tierProfiles.vip) } : {}),
+                    ...(pick.tierProfiles.paid ? { paid: toStoredCandidate(pick.tierProfiles.paid) } : {}),
+                },
+            }
+            : {}),
+        ...(pick.alternatives ? { alternatives: pick.alternatives.map(toStoredCandidate) } : {}),
     };
 }
 
@@ -575,7 +758,8 @@ function noPickProposal(row: MatchRow, reason: string): StoredProposal {
     };
 }
 
-function pickFromProposal(proposal: StoredProposal): PerMatchResult {
+/** Match metadata carried by every candidate of a stored proposal. */
+function candidateAnchorFromProposal(proposal: StoredProposal): CandidatePick {
     return {
         matchId: proposal.matchId,
         pick: proposal.pick,
@@ -599,6 +783,28 @@ function pickFromProposal(proposal: StoredProposal): PerMatchResult {
         pickOdds: proposal.pickOdds ?? null,
         oddsBookmakers: proposal.oddsBookmakers ?? null,
         oddsFetchedAt: proposal.oddsFetchedAt ?? null,
+        source: proposal.source,
+        fitScore: proposal.fitScore,
+    };
+}
+
+function pickFromProposal(proposal: StoredProposal): PerMatchResult {
+    const anchor = candidateAnchorFromProposal(proposal);
+    return {
+        ...anchor,
+        forced: proposal.forced,
+        forcedReason: proposal.forcedReason,
+        assignedTier: proposal.assignedTier,
+        ...(proposal.tierProfiles
+            ? {
+                tierProfiles: {
+                    ...(proposal.tierProfiles.free ? { free: candidateFromStored(proposal.tierProfiles.free, anchor) } : {}),
+                    ...(proposal.tierProfiles.vip ? { vip: candidateFromStored(proposal.tierProfiles.vip, anchor) } : {}),
+                    ...(proposal.tierProfiles.paid ? { paid: candidateFromStored(proposal.tierProfiles.paid, anchor) } : {}),
+                },
+            }
+            : {}),
+        ...(proposal.alternatives ? { alternatives: proposal.alternatives.map((candidate) => candidateFromStored(candidate, anchor)) } : {}),
     };
 }
 
@@ -626,15 +832,17 @@ async function callAnalyst(
     apiKey: string,
     previousErrors?: string[],
     oddsContext?: string,
-): Promise<ParsedPickOutcome> {
+): Promise<ParsedAnalystOutput> {
     const correction = previousErrors && previousErrors.length > 0
         ? `\n\nYour previous answer was rejected: ${previousErrors.join('; ')}. Return a valid JSON object with an allowed market/selection, a numeric line where required and 3-5 reasoning points, or {"pick":"No pick"} only when no market is supported.`
         : '';
+    // Keep multiple candidate evaluations so the tier profiles can choose the
+    // best market for each tier instead of forcing one pick onto all tiers.
     const out = await callDeepSeek(SYSTEM_PROMPT_ANALYST, `${buildAnalystUserPrompt(row, oddsContext)}${correction}`, apiKey, {
         search: true,
         maxTokens: ANALYST_MAX_TOKENS,
     });
-    return parseAnalystPick(out.content, row);
+    return parseAnalystCandidates(out.content, row);
 }
 
 async function callVerifier(
@@ -651,98 +859,208 @@ async function callVerifier(
     return parseVerifierPick(out.content, analystPick);
 }
 
-interface MatchAnalysis {
+export interface MatchAnalysis {
     proposal: StoredProposal;
     calls: number;
     noPick?: NoPickEntry;
 }
 
-async function analyseMatch(row: MatchRow, apiKey: string): Promise<MatchAnalysis> {
+/** Optional dependencies for {@link analyseMatch}, mainly used by tests so a
+ * run can be exercised without the budget-guarded odds fetch. Passing
+ * `bookmakers` (even `null` meaning "no odds feed") replaces the fetch. */
+export interface AnalyseMatchOptions {
+    bookmakers?: OddsBookmaker[] | null;
+}
+
+function isFatalDeepSeekError(error: unknown): boolean {
+    return error instanceof DeepSeekApiError && (error.status === 401 || error.status === 402);
+}
+
+/** Price one candidate with bookmaker odds (already cached per fixture). */
+function enrichCandidateWithOdds(
+    candidate: PerMatchResult,
+    bookmakers: OddsBookmaker[] | null,
+    preferredBookmakerId: number | undefined,
+): PerMatchResult {
+    const probability = normalizeProbability(candidate);
+    const base: PerMatchResult = { ...candidate, probability, source: candidate.source ?? 'ai' };
+    if (!bookmakers || !candidate.market || !candidate.selection) {
+        return {
+            ...base,
+            pickOdds: candidate.pickOdds ?? null,
+            oddsBookmakers: candidate.oddsBookmakers ?? 0,
+            oddsFetchedAt: candidate.oddsFetchedAt ?? null,
+            edge: candidate.edge ?? null,
+            valueScore: candidate.valueScore ?? null,
+        };
+    }
+    const { pickOdds, oddsBookmakers } = resolveOddsForPick(
+        bookmakers,
+        candidate.market,
+        candidate.selection,
+        candidate.line,
+        preferredBookmakerId,
+    );
+    return {
+        ...base,
+        pickOdds,
+        oddsBookmakers,
+        oddsFetchedAt: nowIso(),
+        edge: computeEdge(probability, pickOdds),
+        valueScore: computeValueScore(probability, pickOdds),
+    };
+}
+
+/** Build a truthful pick from bookmaker odds only. Odds, probability and the
+ * short reasoning are all derived from the feed; nothing is invented. */
+export function oddsFallbackCandidate(row: MatchRow, fallback: FallbackOddsPick, reason?: string): PerMatchResult {
+    const label = formatPickLabel(fallback.market, fallback.selection, fallback.line);
+    const probability = Math.max(0, Math.min(100, fallback.probability));
+    const bookmakerWord = fallback.bookmakers === 1 ? 'bookmaker' : 'bookmakers';
+    return {
+        ...rowAnchor(row),
+        pick: label,
+        confidence: Math.round(probability),
+        risk: probability >= 70 ? 'low' : probability >= 50 ? 'medium' : 'high',
+        suggestedBet: label,
+        reasoning: [
+            `Odds fallback: ${label} had the highest margin-removed implied probability (${probability.toFixed(1)}%).`,
+            `Median available odds ${fallback.odds.toFixed(2)} from ${fallback.bookmakers} ${bookmakerWord}.`,
+            ...(reason ? [`AI analysis did not produce a valid pick (${reason}); this pick comes from the odds feed only.`] : []),
+        ],
+        sources: [],
+        market: fallback.market,
+        selection: fallback.selection,
+        line: fallback.line,
+        pickReason: `Odds fallback — ${label} at ${fallback.odds.toFixed(2)} (${probability.toFixed(1)}% margin-removed).`,
+        probability,
+        edge: computeEdge(probability, fallback.odds),
+        valueScore: computeValueScore(probability, fallback.odds),
+        pickOdds: fallback.odds,
+        oddsBookmakers: fallback.bookmakers,
+        oddsFetchedAt: nowIso(),
+        source: 'odds-fallback',
+    };
+}
+
+export async function analyseMatch(
+    row: MatchRow,
+    apiKey: string,
+    options: AnalyseMatchOptions = {},
+): Promise<MatchAnalysis> {
     let calls = 0;
     const fixtureId = Number((row.external_id ?? '').replace(/^af-/, ''));
     const preferredBookmakerId = getPreferredBookmakerId();
+    const injected = options.bookmakers !== undefined;
+    let bookmakers: OddsBookmaker[] | null = injected ? options.bookmakers ?? null : null;
     let oddsContext: string | undefined;
-    let prefetchedOdds: { pickOdds: number | null; oddsBookmakers: number; oddsFetchedAt: string; marketOdds1x2?: { home: number; away: number; draw: number } | null } | null = null;
+    let failureReason: string | null = null;
 
-    // Fetch real bookmaker odds once per match (budget-guarded, cached 3h) to give analyst value context.
-    if (Number.isFinite(fixtureId) && fixtureId > 0 && budgetAllowsRequest()) {
+    // Fetch real bookmaker odds once per match (budget-guarded, cached 3h) so
+    // the analyst gets value context and every candidate can be priced without
+    // further requests. When bookmakers are injected (tests) the fetch is
+    // skipped and the injected feed is used as-is.
+    if (!injected && Number.isFinite(fixtureId) && fixtureId > 0 && budgetAllowsRequest()) {
         try {
-            // Prefetch by resolving a common market to warm cache and get 1x2 context
-            prefetchedOdds = await fetchAndResolvePickOdds(fixtureId, '1x2', 'home', null, preferredBookmakerId);
-            if (prefetchedOdds.marketOdds1x2) {
-                oddsContext = JSON.stringify(prefetchedOdds.marketOdds1x2);
-            }
+            bookmakers = await getFixtureBookmakers(fixtureId);
         } catch {
             // odds not available - proceed without
         }
     }
+    if (bookmakers) {
+        const odds1x2 = extract1x2Odds(bookmakers, preferredBookmakerId);
+        if (odds1x2) oddsContext = JSON.stringify(odds1x2);
+    }
+
+    const candidates: PerMatchResult[] = [];
+    let preferredCandidate: PerMatchResult | null = null;
 
     // Analyst: web search ON. Structured validation; retry invalid output
-    // once, then record "no pick" instead of defaulting to Home Win.
-    let analyst = await callAnalyst(row, apiKey, undefined, oddsContext);
-    calls += 1;
-    if (analyst.status === 'invalid') {
-        analyst = await callAnalyst(row, apiKey, analyst.errors, oddsContext);
+    // once. A deliberate "No pick" is kept so the odds fallback can take over.
+    try {
+        let analyst = await callAnalyst(row, apiKey, undefined, oddsContext);
         calls += 1;
-    }
-    if (analyst.status === 'invalid') {
-        const reason = `invalid analyst output after retry: ${analyst.errors.join('; ')}`;
-        return { proposal: noPickProposal(row, reason), calls, noPick: { matchId: row.id, reason } };
-    }
-    if (analyst.status === 'no_pick') {
-        return {
-            proposal: noPickProposal(row, analyst.reason),
-            calls,
-            noPick: { matchId: row.id, reason: analyst.reason },
-        };
-    }
-
-    const analystPick = analyst.pick;
-
-    // Verifier: web search OFF, analyst JSON + sources as input. It may
-    // replace the market with a safer one; invalid output is retried once,
-    // then the analyst's valid pick is kept.
-    let verifier = await callVerifier(row, analystPick, apiKey);
-    calls += 1;
-    if (verifier.status === 'invalid') {
-        verifier = await callVerifier(row, analystPick, apiKey);
-        calls += 1;
-    }
-    let finalPick = analystPick;
-    if (verifier.status === 'valid') {
-        finalPick = verifier.pick;
-    } else if (verifier.status === 'no_pick') {
-        return {
-            proposal: noPickProposal(row, verifier.reason),
-            calls,
-            noPick: { matchId: row.id, reason: verifier.reason },
-        };
-    }
-
-    // Resolve real bookmaker odds for the chosen pick (cached, at most 1 request per match).
-    if (Number.isFinite(fixtureId) && fixtureId > 0 && finalPick.market && finalPick.selection) {
-        try {
-            const odds = await fetchAndResolvePickOdds(fixtureId, finalPick.market as PickMarket, finalPick.selection, finalPick.line, preferredBookmakerId);
-            const probability = normalizeProbability(finalPick);
-            finalPick = {
-                ...finalPick,
-                pickOdds: odds.pickOdds,
-                oddsBookmakers: odds.oddsBookmakers,
-                oddsFetchedAt: odds.oddsFetchedAt,
-                edge: computeEdge(probability, odds.pickOdds),
-                valueScore: computeValueScore(probability, odds.pickOdds),
-            };
-        } catch {
-            // odds not available - keep nulls
-            const probability = normalizeProbability(finalPick);
-            finalPick = { ...finalPick, pickOdds: null, oddsBookmakers: 0, oddsFetchedAt: null, edge: null, valueScore: null, probability };
+        if (analyst.best.status === 'invalid' && analyst.candidates.length === 0) {
+            analyst = await callAnalyst(row, apiKey, analyst.best.errors, oddsContext);
+            calls += 1;
         }
-    } else {
-        const probability = normalizeProbability(finalPick);
-        finalPick = { ...finalPick, probability, pickOdds: null, oddsBookmakers: 0, oddsFetchedAt: null, edge: null, valueScore: null };
+        if (analyst.candidates.length > 0) {
+            candidates.push(...analyst.candidates);
+            preferredCandidate = analyst.best.status === 'valid' ? analyst.best.pick : analyst.candidates[0];
+        } else if (analyst.best.status === 'no_pick') {
+            failureReason = analyst.best.reason;
+        } else if (analyst.best.status === 'invalid') {
+            failureReason = `invalid analyst output after retry: ${analyst.best.errors.join('; ')}`;
+        }
+    } catch (error) {
+        if (isFatalDeepSeekError(error)) throw error;
+        failureReason = error instanceof Error ? error.message : String(error);
     }
 
-    return { proposal: proposalFromPick(finalPick), calls };
+    // Verifier: web search OFF. It may replace the market with a safer one;
+    // invalid output is retried once, then the analyst's valid pick is kept.
+    // A verifier "No pick" does not erase a valid analyst candidate.
+    if (preferredCandidate) {
+        try {
+            let verifier = await callVerifier(row, preferredCandidate, apiKey);
+            calls += 1;
+            if (verifier.status === 'invalid') {
+                verifier = await callVerifier(row, preferredCandidate, apiKey);
+                calls += 1;
+            }
+            if (verifier.status === 'valid') {
+                candidates.push(verifier.pick);
+                preferredCandidate = verifier.pick;
+            }
+        } catch (error) {
+            if (isFatalDeepSeekError(error)) throw error;
+            failureReason = failureReason ?? (error instanceof Error ? error.message : String(error));
+        }
+    }
+
+    // Price every candidate. The preferred (verifier) version wins a duplicate.
+    const enrichedByKey = new Map<string, PerMatchResult>();
+    if (preferredCandidate) {
+        enrichedByKey.set(candidateKey(preferredCandidate), enrichCandidateWithOdds(preferredCandidate, bookmakers, preferredBookmakerId));
+    }
+    for (const candidate of candidates) {
+        const key = candidateKey(candidate);
+        if (!enrichedByKey.has(key)) {
+            enrichedByKey.set(key, enrichCandidateWithOdds(candidate, bookmakers, preferredBookmakerId));
+        }
+    }
+    const enriched = [...enrichedByKey.values()];
+
+    // No valid AI candidate: fall back to the highest margin-removed implied
+    // probability in the odds feed. If odds are missing entirely we cannot
+    // invent a pick, so record the concrete reason instead.
+    if (enriched.length === 0) {
+        if (!injected && !bookmakers && Number.isFinite(fixtureId) && fixtureId > 0 && budgetAllowsRequest()) {
+            try {
+                bookmakers = await getFixtureBookmakers(fixtureId);
+            } catch {
+                bookmakers = null;
+            }
+        }
+        const fallback = bookmakers ? bestOddsFallbackPick(bookmakers, preferredBookmakerId) : null;
+        if (fallback) {
+            enriched.push(oddsFallbackCandidate(row, fallback, failureReason ?? undefined));
+        } else {
+            const reason = failureReason ?? 'no valid AI candidate and no odds were available for a fallback';
+            return { proposal: noPickProposal(row, reason), calls, noPick: { matchId: row.id, reason } };
+        }
+    }
+
+    const preferredKey = preferredCandidate ? candidateKey(preferredCandidate) : null;
+    const finalPick = (preferredKey ? enriched.find((candidate) => candidateKey(candidate) === preferredKey) : null) ?? enriched[0];
+    const tierProfiles = buildTierProfiles(enriched) ?? undefined;
+    const finalKey = candidateKey(finalPick);
+    const alternatives = enriched.filter((candidate) => candidateKey(candidate) !== finalKey);
+
+    return {
+        proposal: proposalFromPick({ ...finalPick, ...(tierProfiles ? { tierProfiles } : {}), alternatives }),
+        calls,
+    };
 }
 
 async function processChunk(
@@ -957,6 +1275,322 @@ export function passesTierPolicy(
     return true;
 }
 
+// --- Forced-fill profiles and optimal quota assignment ---
+
+const THRESHOLD_BONUS = 35;
+const LONG_ODDS_MARKETS: ReadonlySet<PickMarket> = new Set<PickMarket>([
+    'correct_score',
+    'win_either_half',
+    'win_both_halves',
+    'ht_ft',
+    'asian_handicap',
+    'exact_total_goals',
+    'highest_scoring_half',
+    'first_half_result',
+    'result_and_btts',
+]);
+
+function oddsOf(pick: { pickOdds?: number | null }): number | null {
+    return typeof pick.pickOdds === 'number' && Number.isFinite(pick.pickOdds) ? pick.pickOdds : null;
+}
+
+/** Human-readable reason shown on a forced pick. */
+export function forcedReasonFor(pick: CandidatePick, tier: TierName): string {
+    const probability = normalizeProbability(pick);
+    const odds = oddsOf(pick);
+    if (tier === 'free') {
+        return `No Free candidate met the preferred thresholds (probability >= ${FREE_TIER_POLICY.minProbability}, odds ${FREE_TIER_POLICY.minOdds}-${FREE_TIER_POLICY.maxOdds}, low-risk market); forced with ${probability.toFixed(0)}%${odds !== null ? ` at ${odds.toFixed(2)}` : ''}.`;
+    }
+    if (tier === 'vip') {
+        return `No VIP candidate met the preferred thresholds (probability >= ${VIP_TIER_POLICY.minProbability}, odds ${VIP_TIER_POLICY.minOdds}-${VIP_TIER_POLICY.maxOdds}, mid-risk market); forced with ${probability.toFixed(0)}%${odds !== null ? ` at ${odds.toFixed(2)}` : ''}.`;
+    }
+    return `No Paid candidate met the preferred thresholds (edge >= ${PAID_TIER_POLICY.minEdge}pp and odds >= ${PAID_TIER_POLICY.minOdds}); forced with ${probability.toFixed(0)}%${odds !== null ? ` at ${odds.toFixed(2)}` : ''}.`;
+}
+
+/** Fit score for one candidate in one tier profile. Thresholds add a bonus;
+ * they never exclude a candidate. */
+export function candidateFitScore(pick: CandidatePick, tier: TierName): number {
+    const probability = normalizeProbability(pick);
+    const odds = oddsOf(pick);
+    const edge = pick.edge ?? computeEdge(probability, odds);
+    const value = pick.valueScore ?? computeValueScore(probability, odds);
+    const riskBonus = pick.risk === 'low' ? 12 : pick.risk === 'medium' ? 4 : -8;
+    const policyBonus = passesTierPolicy({ ...pick, probability, edge }, tier) ? THRESHOLD_BONUS : 0;
+    const market = pick.market;
+
+    if (tier === 'free') {
+        const allowed = market !== null && (FREE_TIER_POLICY.allowedMarkets as readonly string[]).includes(market);
+        const oddsBonus = odds !== null && odds >= FREE_TIER_POLICY.minOdds && odds <= FREE_TIER_POLICY.maxOdds ? 8 : 0;
+        const lineBonus = market === 'total_goals' && pick.line === 1.5 ? 6 : 0;
+        return probability + riskBonus + (allowed ? 10 : 0) + oddsBonus + lineBonus + policyBonus;
+    }
+    if (tier === 'vip') {
+        const disallowed = market !== null && (VIP_TIER_POLICY.disallowedMarkets as readonly string[]).includes(market);
+        const midRisk = pick.risk === 'medium' ? 6 : pick.risk === 'low' ? 3 : -4;
+        return (value ?? -0.5) * 100 + probability * 0.15 + midRisk + (disallowed ? -12 : 0) + policyBonus;
+    }
+    const longOdds = market !== null && LONG_ODDS_MARKETS.has(market) ? 10 : 0;
+    const oddsBonus = odds !== null ? 4 : -8;
+    return (edge ?? -20) * 1.5 + (value ?? -0.5) * 100 + probability * 0.1 + longOdds + oddsBonus + policyBonus;
+}
+
+function tierCandidatePool(candidates: CandidatePick[], tier: TierName): CandidatePick[] {
+    const base = candidates.filter((candidate) => candidate.market !== null);
+    if (tier === 'free') {
+        const lowRisk = base.filter((candidate) =>
+            candidate.market !== null &&
+            (FREE_TIER_POLICY.allowedMarkets as readonly string[]).includes(candidate.market),
+        );
+        return lowRisk.length > 0 ? lowRisk : (base.length > 0 ? base : candidates);
+    }
+    if (tier === 'vip') {
+        const midRisk = base.filter((candidate) =>
+            candidate.market !== null &&
+            !(VIP_TIER_POLICY.disallowedMarkets as readonly string[]).includes(candidate.market),
+        );
+        return midRisk.length > 0 ? midRisk : (base.length > 0 ? base : candidates);
+    }
+    const withOdds = base.filter((candidate) => oddsOf(candidate) !== null);
+    return withOdds.length > 0 ? withOdds : (base.length > 0 ? base : candidates);
+}
+
+function bestCandidateForTier(candidates: CandidatePick[], tier: TierName): CandidatePick {
+    const pool = tierCandidatePool(candidates, tier);
+    let best = pool[0];
+    let bestScore = candidateFitScore(best, tier);
+    for (const candidate of pool.slice(1)) {
+        const score = candidateFitScore(candidate, tier);
+        if (score > bestScore) {
+            best = candidate;
+            bestScore = score;
+        }
+    }
+    return { ...best, fitScore: bestScore };
+}
+
+export type TierProfileSet = Record<TierName, CandidatePick>;
+
+/** Best candidate per tier profile for one match. */
+export function buildTierProfiles(candidates: CandidatePick[]): TierProfileSet | null {
+    if (candidates.length === 0) return null;
+    return {
+        free: bestCandidateForTier(candidates, 'free'),
+        vip: bestCandidateForTier(candidates, 'vip'),
+        paid: bestCandidateForTier(candidates, 'paid'),
+    };
+}
+
+/** Largest-remainder distribution of a match count over the quota weights.
+ * Every tier gets at least one when three or more matches exist. */
+export function proportionalTierTargets(count: number): TierQuotas {
+    const total = Math.max(0, Math.floor(count));
+    const quotas = exactTierQuotas();
+    if (total >= TOTAL_QUOTA) return quotas;
+    if (total <= 0) return { free: 0, vip: 0, paid: 0 };
+
+    const weightSum = TOTAL_QUOTA > 0 ? TOTAL_QUOTA : 1;
+    const raw: Array<{ tier: TierName; value: number }> = [
+        { tier: 'free', value: (total * quotas.free) / weightSum },
+        { tier: 'vip', value: (total * quotas.vip) / weightSum },
+        { tier: 'paid', value: (total * quotas.paid) / weightSum },
+    ];
+    const targets: TierQuotas = {
+        free: Math.floor(raw[0].value),
+        vip: Math.floor(raw[1].value),
+        paid: Math.floor(raw[2].value),
+    };
+    let assigned = targets.free + targets.vip + targets.paid;
+    const remainders = [...raw].sort((a, b) => (b.value - Math.floor(b.value)) - (a.value - Math.floor(a.value)));
+    let cursor = 0;
+    while (assigned < total && remainders.length > 0) {
+        const entry = remainders[cursor % remainders.length];
+        targets[entry.tier] += 1;
+        assigned += 1;
+        cursor += 1;
+    }
+
+    if (total >= 3) {
+        const tiers: TierName[] = ['free', 'vip', 'paid'];
+        for (const tier of tiers) {
+            if (targets[tier] > 0) continue;
+            const donor = tiers
+                .filter((other) => other !== tier && targets[other] > 1)
+                .sort((a, b) => targets[b] - targets[a])[0];
+            if (donor) {
+                targets[donor] -= 1;
+                targets[tier] += 1;
+            }
+        }
+    }
+    return targets;
+}
+
+/** Hungarian algorithm for a rectangular minimum-cost assignment. Rows must
+ * be <= columns; returns the chosen column for every row. */
+export function optimalAssignment(costs: number[][]): number[] {
+    const rows = costs.length;
+    if (rows === 0) return [];
+    const cols = costs[0].length;
+    if (cols === 0 || rows > cols) {
+        throw new Error('optimalAssignment requires 0 < rows <= columns');
+    }
+    const u = new Array<number>(rows + 1).fill(0);
+    const v = new Array<number>(cols + 1).fill(0);
+    const p = new Array<number>(cols + 1).fill(0);
+    const way = new Array<number>(cols + 1).fill(0);
+
+    for (let i = 1; i <= rows; i += 1) {
+        p[0] = i;
+        let j0 = 0;
+        const minv = new Array<number>(cols + 1).fill(Number.POSITIVE_INFINITY);
+        const used = new Array<boolean>(cols + 1).fill(false);
+        do {
+            used[j0] = true;
+            const i0 = p[j0];
+            let delta = Number.POSITIVE_INFINITY;
+            let j1 = 0;
+            for (let j = 1; j <= cols; j += 1) {
+                if (used[j]) continue;
+                const cur = costs[i0 - 1][j - 1] - u[i0] - v[j];
+                if (cur < minv[j]) {
+                    minv[j] = cur;
+                    way[j] = j0;
+                }
+                if (minv[j] < delta) {
+                    delta = minv[j];
+                    j1 = j;
+                }
+            }
+            for (let j = 0; j <= cols; j += 1) {
+                if (used[j]) {
+                    u[p[j]] += delta;
+                    v[j] -= delta;
+                } else {
+                    minv[j] -= delta;
+                }
+            }
+            j0 = j1;
+        } while (p[j0] !== 0);
+        do {
+            const j1 = way[j0];
+            p[j0] = p[j1];
+            j0 = j1;
+        } while (j0 !== 0);
+    }
+
+    const result = new Array<number>(rows).fill(-1);
+    for (let j = 1; j <= cols; j += 1) {
+        if (p[j] > 0) result[p[j] - 1] = j - 1;
+    }
+    return result;
+}
+
+export interface TierAssignmentResult {
+    split: TierSplit;
+    targets: TierQuotas;
+    /** Total fit score of the chosen assignment. */
+    totalFit: number;
+}
+
+/** Assign each match at most once while filling the exact tier targets with
+ * the maximum total fit score. */
+export function assignTierProfilesToQuotas(
+    profileSets: Array<{ matchId: string; profiles: TierProfileSet }>,
+    quotas: TierQuotas,
+): TierAssignmentResult {
+    const split: TierSplit = { free: [], vip: [], paid: [] };
+    if (profileSets.length === 0) return { split, targets: quotas, totalFit: 0 };
+
+    const requested = quotas.free + quotas.vip + quotas.paid;
+    const targets = requested > profileSets.length
+        ? proportionalTierTargets(profileSets.length)
+        : quotas;
+
+    const slots: TierName[] = [];
+    for (const tier of ['free', 'vip', 'paid'] as const) {
+        for (let i = 0; i < targets[tier]; i += 1) slots.push(tier);
+    }
+    if (slots.length === 0) return { split, targets, totalFit: 0 };
+    if (slots.length > profileSets.length) {
+        return assignTierProfilesToQuotas(profileSets, proportionalTierTargets(profileSets.length));
+    }
+
+    const maxWeight = Math.max(
+        ...profileSets.flatMap((set) => slots.map((tier) => set.profiles[tier].fitScore ?? candidateFitScore(set.profiles[tier], tier))),
+    );
+    const costs = slots.map((tier) =>
+        profileSets.map((set) => {
+            const score = set.profiles[tier].fitScore ?? candidateFitScore(set.profiles[tier], tier);
+            return maxWeight - score;
+        }),
+    );
+    const assignment = optimalAssignment(costs);
+    let totalFit = 0;
+    assignment.forEach((matchIndex, slotIndex) => {
+        if (matchIndex < 0) return;
+        const tier = slots[slotIndex];
+        const set = profileSets[matchIndex];
+        const score = set.profiles[tier].fitScore ?? candidateFitScore(set.profiles[tier], tier);
+        totalFit += score;
+        split[tier].push(set.matchId);
+    });
+    return { split, targets, totalFit };
+}
+
+/** True when a candidate satisfies the caller's optional odds/edge filters.
+ * These filters are soft preferences: a match is never dropped entirely just
+ * because every candidate misses the filter. */
+function optionsAllow(pick: Pick<CandidatePick, 'pickOdds'> & { edge?: number | null; probability?: number; confidence: number }, options: RunAnalysisOptions): boolean {
+    const odds = oddsOf(pick);
+    if (options.minOdds !== undefined && odds !== null && odds < options.minOdds) return false;
+    if (options.maxOdds !== undefined && odds !== null && odds > options.maxOdds) return false;
+    if (options.positiveEdgeOnly) {
+        const probability = normalizeProbability(pick);
+        const edge = pick.edge ?? computeEdge(probability, odds);
+        if (edge === null || edge <= 0) return false;
+    }
+    return true;
+}
+
+/** Every candidate we know for one analysed match: the stored per-tier
+ * profiles, the alternatives, then the final pick itself. De-duplicated by
+ * market/selection/line. */
+function candidateListForPick(pick: PerMatchResult): CandidatePick[] {
+    const out: CandidatePick[] = [];
+    const seen = new Set<string>();
+    const add = (candidate: CandidatePick | undefined): void => {
+        if (!candidate) return;
+        const key = candidateKey(candidate);
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push(candidate);
+    };
+    add(pick.tierProfiles?.free);
+    add(pick.tierProfiles?.vip);
+    add(pick.tierProfiles?.paid);
+    for (const alternative of pick.alternatives ?? []) add(alternative);
+    add(pick);
+    return out;
+}
+
+function profileSetsFromPicks(
+    picks: PerMatchResult[],
+    options: RunAnalysisOptions = {},
+): Array<{ matchId: string; profiles: TierProfileSet }> {
+    const out: Array<{ matchId: string; profiles: TierProfileSet }> = [];
+    const seen = new Set<string>();
+    for (const pick of picks) {
+        if (seen.has(pick.matchId)) continue;
+        seen.add(pick.matchId);
+        const candidates = candidateListForPick(pick);
+        if (candidates.length === 0) continue;
+        const allowed = candidates.filter((candidate) => optionsAllow(candidate, options));
+        const profiles = buildTierProfiles(allowed.length > 0 ? allowed : candidates);
+        if (profiles) out.push({ matchId: pick.matchId, profiles });
+    }
+    return out;
+}
+
 export function rankPicksForTier(picks: PerMatchResult[], tier: TierName, options: RunAnalysisOptions = {}): PerMatchResult[] {
     const filtered = picks.filter((p) => {
         if ((p as { noPick?: boolean }).noPick) return false;
@@ -984,70 +1618,105 @@ export function rankPicksForTier(picks: PerMatchResult[], tier: TierName, option
     });
 }
 
-/** In-code ranking (deterministic): sort by confidence desc, ties lower
- * risk first then higher odds; assign tiers greedily with a soft diversity
- * rule — Free up to FREE_COUNT, then VIP up to VIP_COUNT, then Paid up to
- * PAID_COUNT. Picks below MIN_TIP_CONFIDENCE get no tier and stay
- * unassigned; when fewer than 10 qualify the tiers are still filled in
- * Free → VIP → Paid order. */
+/** In-code ranking (deterministic): choose the best candidate per tier
+ * profile for every match, then solve an optimal assignment so each match is
+ * used at most once while filling the exact quota of every tier. Thresholds
+ * only add a fit bonus; a tier is filled even when no candidate passes them.
+ * Optional odds/edge filters are soft preferences. */
 export function rankPicksInCode(picks: PerMatchResult[], options: RunAnalysisOptions = {}): TierSplit {
-    const out: TierSplit = { free: [], vip: [], paid: [] };
-    const used = new Set<string>();
-    const tierBudgets: Array<[TierName, number]> = [
-        ['free', FREE_COUNT],
-        ['vip', VIP_COUNT],
-        ['paid', PAID_COUNT],
-    ];
-    for (const [tier, budget] of tierBudgets) {
-        const pool = picks.filter((p) => !used.has(p.matchId));
-        const ranked = rankPicksForTier(pool, tier, options);
-        const chosen = selectDiverse(
-            ranked,
-            budget,
-            (pick) => pickMarketKeyOf(pick.market),
-            (pick) => normalizeProbability(pick),
-            DIVERSITY_MAX_SHARE,
-        );
-        for (const pick of chosen) {
-            used.add(pick.matchId);
-            out[tier].push(pick.matchId);
-        }
-    }
-    return out;
+    const profileSets = profileSetsFromPicks(picks, options);
+    return assignTierProfilesToQuotas(profileSets, exactTierQuotas()).split;
 }
 
-function toRecommendation(p: PerMatchResult, tier: Tier): Recommendation {
+/** Build the recommendation for one match/tier from the chosen tier-profile
+ * candidate, keeping the match metadata and the honest per-candidate values. */
+function toRecommendation(
+    match: PerMatchResult,
+    tier: Tier,
+    candidate: CandidatePick,
+    forced: boolean,
+    forcedReason: string | undefined,
+    alternatives: CandidatePick[],
+): Recommendation {
+    const probability = normalizeProbability(candidate);
+    const edge = candidate.edge ?? computeEdge(probability, oddsOf(candidate));
+    const valueScore = candidate.valueScore ?? computeValueScore(probability, oddsOf(candidate));
     return {
-        matchId: p.matchId,
-        homeTeam: p.homeTeam,
-        awayTeam: p.awayTeam,
-        league: p.league,
-        timestamp: p.timestamp,
+        matchId: match.matchId,
+        homeTeam: match.homeTeam,
+        awayTeam: match.awayTeam,
+        league: match.league,
+        timestamp: match.timestamp,
         recommendedType: tier,
-        confidence: p.confidence,
-        reasoning: p.reasoning,
-        suggestedBet: p.suggestedBet,
-        riskLevel: p.risk,
-        risk: p.risk,
-        sources: p.sources,
-        pick: p.pick,
-        ...(p.market ? { market: p.market } : {}),
-        ...(p.selection ? { selection: p.selection } : {}),
-        line: p.line,
-        pickReason: p.pickReason,
-        ...(p.probability !== undefined ? { probability: p.probability } : {}),
-        ...(p.edge !== undefined ? { edge: p.edge } : {}),
-        ...(p.valueScore !== undefined ? { valueScore: p.valueScore } : {}),
-        ...(p.pickOdds !== undefined ? { pickOdds: p.pickOdds } : {}),
-        ...(p.oddsBookmakers !== undefined ? { oddsBookmakers: p.oddsBookmakers } : {}),
-        ...(p.oddsFetchedAt !== undefined ? { oddsFetchedAt: p.oddsFetchedAt } : {}),
+        confidence: candidate.confidence,
+        reasoning: candidate.reasoning,
+        suggestedBet: candidate.suggestedBet,
+        riskLevel: candidate.risk,
+        risk: candidate.risk,
+        sources: candidate.sources,
+        pick: candidate.pick,
+        ...(candidate.market ? { market: candidate.market } : {}),
+        ...(candidate.selection ? { selection: candidate.selection } : {}),
+        line: candidate.line,
+        pickReason: candidate.pickReason,
+        probability,
+        ...(edge !== null ? { edge } : {}),
+        ...(valueScore !== null ? { valueScore } : {}),
+        ...(candidate.pickOdds !== undefined ? { pickOdds: candidate.pickOdds } : {}),
+        ...(candidate.oddsBookmakers !== undefined ? { oddsBookmakers: candidate.oddsBookmakers } : {}),
+        ...(candidate.oddsFetchedAt !== undefined ? { oddsFetchedAt: candidate.oddsFetchedAt } : {}),
+        ...(candidate.source !== undefined ? { source: candidate.source } : {}),
+        forced,
+        ...(forcedReason !== undefined ? { forcedReason } : {}),
+        ...(candidate.fitScore !== undefined ? { fitScore: candidate.fitScore } : {}),
+        ...(alternatives.length > 0 ? { alternatives: alternatives.map(toStoredCandidate) } : {}),
     };
 }
 
-function pickById(picks: PerMatchResult[], matchId: string): PerMatchResult {
-    const pick = picks.find((p) => p.matchId === matchId);
-    if (!pick) throw new Error(`Ranked pick not found: ${matchId}`);
-    return pick;
+function sameCandidate(a: Pick<CandidatePick, 'market' | 'selection' | 'line'>, b: Pick<CandidatePick, 'market' | 'selection' | 'line'>): boolean {
+    return candidateKey(a) === candidateKey(b);
+}
+
+/** Persisted quota summary (also used by the admin page/ publishing check). */
+function buildQuotaReport(
+    recommendations: Record<TierName, Recommendation[]>,
+    targets: TierQuotas,
+    analysed: number,
+    poolSize: number,
+): TierQuotaReport {
+    const quotas = exactTierQuotas();
+    const shortfalls: TierQuotaReport['shortfalls'] = [];
+    const count = (tier: TierName): TierQuotaCount => ({
+        target: quotas[tier],
+        actual: recommendations[tier].length,
+        forced: recommendations[tier].filter((rec) => rec.forced === true).length,
+    });
+    for (const tier of ['free', 'vip', 'paid'] as const) {
+        const actual = recommendations[tier].length;
+        if (actual >= quotas[tier]) continue;
+        const reason = analysed === 0
+            ? `No valid pick could be built for any analysed match (no AI candidate and no bookmaker odds available).`
+            : poolSize < TOTAL_QUOTA
+                ? `Only ${poolSize} match(es) were available on the selected date(s); ${analysed} could be analysed. Published proportionally (Free ${targets.free}, VIP ${targets.vip}, Paid ${targets.paid}) so the quota could not be filled.`
+                : `Only ${analysed} valid pick(s) could be built from ${poolSize} available match(es); a match can fill only one tier.`;
+        shortfalls.push({ tier, target: quotas[tier], actual, reason });
+    }
+    const free = count('free');
+    const vip = count('vip');
+    const paid = count('paid');
+    return {
+        free,
+        vip,
+        paid,
+        total: {
+            target: TOTAL_QUOTA,
+            actual: free.actual + vip.actual + paid.actual,
+            forced: free.forced + vip.forced + paid.forced,
+        },
+        shortfalls,
+        analysed,
+        poolSize,
+    };
 }
 
 async function ensureAnalysisResultRow(
@@ -1092,37 +1761,299 @@ async function ensureAnalysisResultRow(
     return mapAnalysisResult(row);
 }
 
-async function maybeCompleteRanking(
+/** Rank all stored proposals into the exact tier quotas, mark forced picks,
+ * persist the split + assignment metadata and return a quota report. */
+export async function maybeCompleteRanking(
     db: SupabaseClient,
     date: string,
     analysisType: 'daily' | 'weekly',
     options: RunAnalysisOptions = {},
-): Promise<{ ranked: TierSplit; analysed: number }> {
+    poolSize = 0,
+): Promise<CompleteRunPayload> {
     const row = await ensureAnalysisResultRow(db, date, analysisType);
     const { data } = await db
         .from('analysis_results')
         .select('proposals')
         .eq('id', row._id)
         .single();
-    const picks = ((data?.proposals as StoredProposal[] | null) ?? [])
-        .filter((proposal) => !proposal.noPick)
-        .map(pickFromProposal);
+    const proposals = (data?.proposals as StoredProposal[] | null) ?? [];
+    const picks = proposals.filter((proposal) => !proposal.noPick).map(pickFromProposal);
 
-    const split: TierSplit = picks.length > 0 ? rankPicksInCode(picks, options) : { free: [], vip: [], paid: [] };
+    const candidatesById = new Map<string, CandidatePick[]>();
+    const matchById = new Map<string, PerMatchResult>();
+    const profileSets: Array<{ matchId: string; profiles: TierProfileSet }> = [];
+    const seen = new Set<string>();
+    for (const pick of picks) {
+        if (seen.has(pick.matchId)) continue;
+        seen.add(pick.matchId);
+        const candidates = candidateListForPick(pick);
+        if (candidates.length === 0) continue;
+        const allowed = candidates.filter((candidate) => optionsAllow(candidate, options));
+        const profiles = buildTierProfiles(allowed.length > 0 ? allowed : candidates);
+        if (!profiles) continue;
+        candidatesById.set(pick.matchId, candidates);
+        matchById.set(pick.matchId, pick);
+        profileSets.push({ matchId: pick.matchId, profiles });
+    }
+
+    const { split, targets } = assignTierProfilesToQuotas(profileSets, exactTierQuotas());
+    const recommendations: Record<TierName, Recommendation[]> = { free: [], vip: [], paid: [] };
+    const assignedByMatch = new Map<string, { tier: TierName; candidate: CandidatePick; forced: boolean; forcedReason?: string }>();
+
+    for (const tier of ['free', 'vip', 'paid'] as const) {
+        for (const matchId of split[tier]) {
+            const match = matchById.get(matchId);
+            const profiles = profileSets.find((set) => set.matchId === matchId);
+            if (!match || !profiles) continue;
+            const candidate = profiles.profiles[tier];
+            const forced = !passesTierPolicy(
+                { ...candidate, probability: normalizeProbability(candidate) },
+                tier,
+            );
+            const forcedReason = forced ? forcedReasonFor(candidate, tier) : undefined;
+            const alternatives = (candidatesById.get(matchId) ?? []).filter((item) => !sameCandidate(item, candidate));
+            recommendations[tier].push(
+                toRecommendation(match, tier, candidate, forced, forcedReason, alternatives),
+            );
+            assignedByMatch.set(matchId, { tier, candidate, forced, ...(forcedReason ? { forcedReason } : {}) });
+        }
+    }
+
+    // Persist the assignment on each proposal so the admin page can move or
+    // replace a pick without a fresh AI call. Old fields are merged.
+    const updatedProposals = proposals.map((proposal) => {
+        const assigned = assignedByMatch.get(proposal.matchId);
+        if (!assigned) return proposal;
+        return {
+            ...proposal,
+            ...toStoredCandidate(assigned.candidate),
+            assignedTier: assigned.tier,
+            forced: assigned.forced,
+            ...(assigned.forcedReason ? { forcedReason: assigned.forcedReason } : {}),
+        };
+    });
+
+    const quota = buildQuotaReport(recommendations, targets, picks.length, poolSize);
+    const notes = quota.shortfalls.length === 0
+        ? [`Tier quotas filled: Free ${quota.free.actual}/${quota.free.target}, VIP ${quota.vip.actual}/${quota.vip.target}, Paid ${quota.paid.actual}/${quota.paid.target}${quota.total.forced > 0 ? ` (${quota.total.forced} forced)` : ''}.`]
+        : quota.shortfalls.map((entry) =>
+            `${entry.tier[0].toUpperCase()}${entry.tier.slice(1)} short (${entry.actual}/${entry.target}): ${entry.reason}`,
+        );
 
     const now = nowIso();
     const { error } = await db
         .from('analysis_results')
         .update({
-            free_recommendations: split.free.map((id) => toRecommendation(pickById(picks, id), 'free')),
-            paid_recommendations: split.paid.map((id) => toRecommendation(pickById(picks, id), 'paid')),
-            vip_recommendations: split.vip.map((id) => toRecommendation(pickById(picks, id), 'vip')),
+            proposals: updatedProposals,
+            free_recommendations: recommendations.free,
+            paid_recommendations: recommendations.paid,
+            vip_recommendations: recommendations.vip,
+            verification_notes: notes,
             updated_at: now,
         })
         .eq('id', row._id);
     if (error) throw new Error(`Failed to store ranked split: ${error.message}`);
 
-    return { ranked: split, analysed: picks.length };
+    return { ranked: split, analysed: picks.length, quota };
+}
+
+// --- Admin move / replace without a new AI call ---
+
+export interface AdjustAnalysisInput {
+    resultId: string;
+    matchId: string;
+    action: 'move' | 'replace';
+    /** Target tier for `move`. */
+    targetTier?: TierName;
+}
+
+export interface AdjustAnalysisResult {
+    success: boolean;
+    action: 'move' | 'replace';
+    matchId: string;
+    from?: TierName;
+    to?: TierName;
+    /** Match moved back to make room when the target tier was full. */
+    swappedMatchId?: string;
+    free: Recommendation[];
+    vip: Recommendation[];
+    paid: Recommendation[];
+}
+
+/** Turn a stored recommendation back into a candidate for fit/forced checks. */
+function recommendationCandidate(rec: Recommendation): CandidatePick {
+    return {
+        matchId: rec.matchId,
+        pick: rec.pick ?? rec.suggestedBet ?? '',
+        confidence: rec.confidence,
+        risk: rec.risk ?? rec.riskLevel ?? 'medium',
+        suggestedBet: rec.suggestedBet ?? rec.pick ?? '',
+        reasoning: rec.reasoning ?? [],
+        sources: rec.sources ?? [],
+        homeTeam: rec.homeTeam ?? '',
+        awayTeam: rec.awayTeam ?? '',
+        league: rec.league ?? '',
+        timestamp: rec.timestamp ?? '',
+        oddsScore: 0,
+        market: rec.market ?? null,
+        selection: rec.selection ?? null,
+        line: rec.line ?? null,
+        pickReason: rec.pickReason ?? rec.suggestedBet ?? '',
+        probability: rec.probability,
+        edge: rec.edge,
+        valueScore: rec.valueScore,
+        pickOdds: rec.pickOdds,
+        oddsBookmakers: rec.oddsBookmakers,
+        oddsFetchedAt: rec.oddsFetchedAt,
+        source: rec.source,
+        fitScore: rec.fitScore,
+    };
+}
+
+function fitOfRecommendation(rec: Recommendation, tier: TierName): number {
+    return rec.fitScore ?? candidateFitScore(recommendationCandidate(rec), tier);
+}
+
+/** Recompute the forced flag/reason for the tier a pick is placed in. */
+function retierRecommendation(rec: Recommendation, tier: TierName): Recommendation {
+    const candidate = recommendationCandidate(rec);
+    const forced = !passesTierPolicy({ ...candidate, probability: normalizeProbability(candidate) }, tier);
+    const next: Recommendation = { ...rec, recommendedType: tier, forced };
+    if (forced) next.forcedReason = forcedReasonFor(candidate, tier);
+    else delete next.forcedReason;
+    return next;
+}
+
+function findRecommendation(
+    result: AnalysisResult,
+    matchId: string,
+): { tier: TierName; index: number } | null {
+    for (const tier of ['free', 'vip', 'paid'] as const) {
+        const list = tier === 'free'
+            ? result.freeRecommendations
+            : tier === 'vip'
+                ? result.vipRecommendations
+                : result.paidRecommendations;
+        const index = list.findIndex((rec) => rec.matchId === matchId);
+        if (index >= 0) return { tier, index };
+    }
+    return null;
+}
+
+function recommendationsFor(result: AnalysisResult): Record<TierName, Recommendation[]> {
+    return {
+        free: [...result.freeRecommendations],
+        vip: [...result.vipRecommendations],
+        paid: [...result.paidRecommendations],
+    };
+}
+
+/** Move a pick to another tier (swapping with the lowest-fit pick when that
+ * tier is full) or replace it with the match's next-best candidate. Only the
+ * analysis_result row is touched; matches are still published by Approve. */
+export async function adjustAnalysisPick(
+    db: SupabaseClient,
+    input: AdjustAnalysisInput,
+): Promise<AdjustAnalysisResult> {
+    const result = await getAnalysisResultById(db, input.resultId);
+    if (!result) throw new Error('Analysis result not found');
+    if (result.status === 'approved') throw new Error('Approved analysis cannot be changed; re-run the analysis instead');
+
+    const found = findRecommendation(result, input.matchId);
+    if (!found) throw new Error(`Match ${input.matchId} is not in this analysis split`);
+
+    const recommendations = recommendationsFor(result);
+    const sourceTier = found.tier;
+    const sourceRecs = recommendations[sourceTier];
+    const current = sourceRecs[found.index];
+    if (!current) throw new Error(`Match ${input.matchId} is not in this analysis split`);
+
+    let swappedMatchId: string | undefined;
+    let targetTier: TierName = sourceTier;
+
+    if (input.action === 'move') {
+        if (!input.targetTier || !['free', 'vip', 'paid'].includes(input.targetTier)) {
+            throw new Error('A valid target tier is required for a move');
+        }
+        targetTier = input.targetTier;
+        if (targetTier !== sourceTier) {
+            const targetRecs = recommendations[targetTier];
+            sourceRecs.splice(found.index, 1);
+            // Full target: swap with its lowest-fit pick so every tier keeps
+            // its exact quota.
+            if (targetRecs.length >= exactTierQuotas()[targetTier]) {
+                let worstIndex = 0;
+                for (let i = 1; i < targetRecs.length; i += 1) {
+                    if (fitOfRecommendation(targetRecs[i], targetTier) < fitOfRecommendation(targetRecs[worstIndex], targetTier)) {
+                        worstIndex = i;
+                    }
+                }
+                const [swapped] = targetRecs.splice(worstIndex, 1);
+                if (swapped) {
+                    swappedMatchId = swapped.matchId;
+                    sourceRecs.push(retierRecommendation(swapped, sourceTier));
+                }
+            }
+            targetRecs.push(retierRecommendation(current, targetTier));
+        }
+    } else {
+        const anchor = recommendationCandidate(current);
+        const currentCandidate = anchor;
+        const candidates: CandidatePick[] = [
+            currentCandidate,
+            ...(current.alternatives ?? []).map((candidate) => candidateFromStored(candidate, anchor)),
+        ];
+        const currentKey = candidateKey(currentCandidate);
+        let best: CandidatePick | null = null;
+        let bestScore = Number.NEGATIVE_INFINITY;
+        for (const candidate of candidates) {
+            if (candidateKey(candidate) === currentKey) continue;
+            const score = candidateFitScore(candidate, sourceTier);
+            if (best === null || score > bestScore) {
+                best = candidate;
+                bestScore = score;
+            }
+        }
+        if (!best) throw new Error(`Match ${input.matchId} has no second-best candidate to replace with`);
+        const alternatives = candidates.filter((candidate) => !sameCandidate(candidate, best));
+        sourceRecs[found.index] = toRecommendation(
+            anchor,
+            sourceTier,
+            best,
+            !passesTierPolicy({ ...best, probability: normalizeProbability(best) }, sourceTier),
+            passesTierPolicy({ ...best, probability: normalizeProbability(best) }, sourceTier)
+                ? undefined
+                : forcedReasonFor(best, sourceTier),
+            alternatives,
+        );
+        targetTier = sourceTier;
+    }
+
+    const now = nowIso();
+    const { error, count } = await db
+        .from('analysis_results')
+        .update({
+            free_recommendations: recommendations.free,
+            vip_recommendations: recommendations.vip,
+            paid_recommendations: recommendations.paid,
+            updated_at: now,
+        }, { count: 'exact' })
+        .eq('id', result._id);
+    if (error || count !== 1) {
+        throw new Error(error?.message ?? `expected to update 1 analysis result, updated ${count ?? 0}`);
+    }
+
+    return {
+        success: true,
+        action: input.action,
+        matchId: input.matchId,
+        from: sourceTier,
+        to: targetTier,
+        ...(swappedMatchId ? { swappedMatchId } : {}),
+        free: recommendations.free,
+        vip: recommendations.vip,
+        paid: recommendations.paid,
+    };
 }
 
 // --- Run endpoint entry point ---
@@ -1151,10 +2082,19 @@ export async function processRunChunk(
 
     const { start, end } = rangeFor(date, analysisType);
     const arRow = await ensureAnalysisResultRow(db, date, analysisType);
-    const storedIds = new Set((arRow.proposals ?? []).map((p) => p.matchId));
+    const storedProposals = arRow.proposals ?? [];
+    const storedIds = new Set(storedProposals.map((p) => p.matchId));
+    const storedValid = rerun ? 0 : storedProposals.filter((proposal) => !proposal.noPick).length;
 
     const candidates = await getCandidateMatches(db, start, end);
-    const limited = candidates.matches.slice(0, maxMatches);
+    // Extend the pool (same dates, trending first) up to the hard cap when the
+    // requested window cannot even reach the total quota.
+    const window = candidates.matches.slice(0, maxMatches);
+    const pendingInWindow = window.filter((m) => rerun || !storedIds.has(m.id)).length;
+    const canReachQuota = storedValid + pendingInWindow >= TOTAL_QUOTA;
+    const desired = canReachQuota ? maxMatches : Math.max(maxMatches, MAX_MATCHES_LIMIT);
+    const limited = candidates.matches.slice(0, desired);
+    const poolSize = Math.min(candidates.matches.length, MAX_MATCHES_LIMIT);
     const errors: string[] = [];
 
     // A rerun redoes the matches; a normal run skips ones already analysed.
@@ -1194,7 +2134,7 @@ export async function processRunChunk(
         deepseekCalls,
     };
     if (toDo.length === 0 || processedCount === 0) {
-        const complete = await maybeCompleteRanking(db, date, analysisType, options);
+        const complete = await maybeCompleteRanking(db, date, analysisType, options, poolSize);
         return { state: 'complete', ...base, complete };
     }
     return { state: 'running', ...base };

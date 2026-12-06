@@ -47,6 +47,10 @@ export interface MatchData {
         pickOdds?: number | null;
         oddsBookmakers?: number | null;
         oddsFetchedAt?: string | null;
+        /** Tier-quota honesty markers (additive). */
+        forced?: boolean;
+        forced_reason?: string;
+        source?: 'ai' | 'odds-fallback';
     };
     odds?: {
         home: number;

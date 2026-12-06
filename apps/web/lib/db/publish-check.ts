@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { PublishReportEntry } from './analysis';
+import type { PublishReportEntry, Recommendation } from './analysis';
 import { getByDate as getAnalysisByDate } from './analysis';
+import { TOTAL_QUOTA, exactTierQuotas, type TierQuotaCount } from './analysis-run';
 import { getByDate, getByTypeAndDate } from './matches';
 import { getMembershipStatus } from './tokens';
 
@@ -23,8 +24,18 @@ export interface AppVisibility {
     total: number;
 }
 
+export interface AnalysisQuotaSummary {
+    status: string;
+    free: TierQuotaCount;
+    vip: TierQuotaCount;
+    paid: TierQuotaCount;
+    total: TierQuotaCount;
+}
+
 export interface PublishingCheck {
     date: string;
+    /** Stored analysis split counts vs the exact tier quotas. */
+    analysis?: AnalysisQuotaSummary;
     /** Rows stored for the date, grouped by tier. */
     tiers: TierCounts;
     /** Rows with a non-null ai_prediction, grouped by tier. */
@@ -92,9 +103,34 @@ export async function getPublishingCheck(
 
     const analysis = await getAnalysisByDate(db, input.date);
     const report = analysis?.approveReport ?? [];
+    const quotas = exactTierQuotas();
+    const summarize = (recommendations: Recommendation[], tier: 'free' | 'vip' | 'paid'): TierQuotaCount => ({
+        target: quotas[tier],
+        actual: recommendations.length,
+        forced: recommendations.filter((rec) => rec.forced === true).length,
+    });
+    const analysisQuota: AnalysisQuotaSummary | undefined = analysis
+        ? (() => {
+            const free = summarize(analysis.freeRecommendations, 'free');
+            const vip = summarize(analysis.vipRecommendations, 'vip');
+            const paid = summarize(analysis.paidRecommendations, 'paid');
+            return {
+                status: analysis.status,
+                free,
+                vip,
+                paid,
+                total: {
+                    target: TOTAL_QUOTA,
+                    actual: free.actual + vip.actual + paid.actual,
+                    forced: free.forced + vip.forced + paid.forced,
+                },
+            };
+        })()
+        : undefined;
 
     return {
         date: input.date,
+        ...(analysisQuota ? { analysis: analysisQuota } : {}),
         tiers,
         withPrediction,
         routeCounts: apiCounts,

@@ -157,6 +157,28 @@ export interface StructuredPickFields {
     pickReason?: string;
 }
 
+/** Where a pick came from: the AI analyst/verifier or the odds fallback. */
+export type PickSource = 'ai' | 'odds-fallback';
+
+/** One candidate pick that can be shown/stored without the match metadata. */
+export interface StoredCandidatePick extends StructuredPickFields {
+    pick: string;
+    confidence: number;
+    risk: 'low' | 'medium' | 'high';
+    suggestedBet: string;
+    reasoning: string[];
+    sources: string[];
+    probability?: number;
+    edge?: number | null;
+    valueScore?: number | null;
+    pickOdds?: number | null;
+    oddsBookmakers?: number | null;
+    oddsFetchedAt?: string | null;
+    source?: PickSource;
+    /** Assignment fit score for the tier this candidate was selected for. */
+    fitScore?: number;
+}
+
 /** Per-match proposal produced by a Run Analysis (web search analyst +
  * verifier). Stored in analysis_results.proposals while the run is in
  * progress; matches.ai_prediction is written only by the Approve step. */
@@ -185,6 +207,16 @@ export interface StoredProposal extends StructuredPickFields {
     pickOdds?: number | null;
     oddsBookmakers?: number | null;
     oddsFetchedAt?: string | null;
+    /** Tier-quota assignment metadata (additive). */
+    source?: PickSource;
+    forced?: boolean;
+    forcedReason?: string;
+    assignedTier?: 'free' | 'vip' | 'paid';
+    fitScore?: number;
+    /** Best candidate per tier profile, kept so a re-rank can be exact. */
+    tierProfiles?: Partial<Record<'free' | 'vip' | 'paid', StoredCandidatePick>>;
+    /** Other candidates for this match (second-best and beyond). */
+    alternatives?: StoredCandidatePick[];
 }
 
 export interface Recommendation extends StructuredPickFields {
@@ -209,6 +241,13 @@ export interface Recommendation extends StructuredPickFields {
     pickOdds?: number | null;
     oddsBookmakers?: number | null;
     oddsFetchedAt?: string | null;
+    /** Tier-quota assignment metadata (additive). */
+    source?: PickSource;
+    forced?: boolean;
+    forcedReason?: string;
+    fitScore?: number;
+    /** Alternatives shown in the admin UI for a manual replacement. */
+    alternatives?: StoredCandidatePick[];
 }
 
 export interface RemovedMatch {
@@ -336,7 +375,7 @@ function matchKickedOff(row: DbMatch, nowMs: number): boolean {
 }
 
 /** Read one analysis_results row by primary key. */
-async function getAnalysisResultById(
+export async function getAnalysisResultById(
     db: SupabaseClient,
     id: string,
 ): Promise<AnalysisResult | null> {
@@ -355,6 +394,7 @@ function predictionFieldsEqual(previous: Partial<AiPrediction>, next: AiPredicti
     const keys: (keyof AiPrediction)[] = [
         'prediction', 'confidence', 'reasoning', 'suggestedBet', 'risk', 'sources', 'pick',
         'market', 'selection', 'line', 'probability', 'edge', 'valueScore', 'pickOdds', 'oddsBookmakers', 'oddsFetchedAt',
+        'forced', 'forced_reason', 'source',
     ];
     return keys.every((key) => JSON.stringify(previous[key]) === JSON.stringify(next[key]));
 }
@@ -430,6 +470,9 @@ export async function publishRecommendation(
         ...(rec.pickOdds !== undefined ? { pickOdds: rec.pickOdds } : {}),
         ...(rec.oddsBookmakers !== undefined ? { oddsBookmakers: rec.oddsBookmakers } : {}),
         ...(rec.oddsFetchedAt !== undefined ? { oddsFetchedAt: rec.oddsFetchedAt } : {}),
+        ...(rec.source !== undefined ? { source: rec.source } : {}),
+        ...(rec.forced !== undefined ? { forced: rec.forced } : {}),
+        ...(rec.forcedReason !== undefined ? { forced_reason: rec.forcedReason } : {}),
         generatedAt: previous.generatedAt ?? options.now,
     };
     const unchanged = predictionFieldsEqual(previous, merged);
@@ -490,6 +533,8 @@ export interface ApproveAnalysisResult {
     errors: PublishReportEntry[];
     /** Non-match-level failure (e.g. the analysis row could not be updated). */
     resultError?: string;
+    /** True only when every non-skipped recommendation updated exactly one row. */
+    verified: boolean;
 }
 
 /** Port of Convex api.analysis.approveAnalysis — tag matches with the
@@ -563,6 +608,7 @@ export async function approveAnalysis(
         if (error) resultError = error.message;
     }
 
+    const expected = published.length + skipped.length;
     return {
         success,
         applied: published.length,
@@ -570,6 +616,7 @@ export async function approveAnalysis(
         published,
         skipped,
         errors,
+        verified: success && published.length === expected && errors.length === 0,
         ...(resultError ? { resultError } : {}),
     };
 }
