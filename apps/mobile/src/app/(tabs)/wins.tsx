@@ -25,6 +25,7 @@ import type { ApiMatch, HistoryResponse } from '../../api/client';
 import { useScreenQuery } from '../../hooks/useLiveQuery';
 import { safeString } from '../../utils/safeData';
 import { localDayKey } from '../../utils/dates';
+import { isMaskedPrediction, pickTextFrom } from '../../utils/matchData';
 import { withErrorBoundary } from '../../components/ScreenErrorBoundary';
 import { ScreenErrorState } from '../../components/ScreenErrorState';
 import { useMembershipAccess } from '../../hooks/useMembershipAccess';
@@ -72,9 +73,10 @@ function resultBadge(result: ResultKind): { label: string; tone: ResultKind } {
 
 /** Pick shown under each row. Locked tiers are masked for non-members. */
 function pickText(match: HistoryMatch, access: { paid: boolean; vip: boolean }): string {
-    if (isTierLocked(match.matchType, access)) return i18n.t('matchCard.lockedPreview');
-    return match.aiPrediction?.pick ?? match.aiPrediction?.suggestedBet
-        ?? match.aiPrediction?.prediction ?? '—';
+    if (isTierLocked(match.matchType, access) || isMaskedPrediction(match.aiPrediction)) {
+        return i18n.t('matchCard.lockedPreview');
+    }
+    return pickTextFrom(match.aiPrediction) ?? '—';
 }
 
 /** Strike rate for the selected chip. Void and pending are excluded. */
@@ -114,7 +116,7 @@ function WinsScreen() {
         refetch,
     } = useScreenQuery(
         () => api.matches.history(200, selectedDate, new Date().getTimezoneOffset()),
-        [selectedDate],
+        [selectedDate, access.fetchedAt],
         { pollMs: 120000, pollWhen: () => pendingRef.current },
     );
 

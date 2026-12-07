@@ -99,8 +99,10 @@ describe('mobile web API data path', () => {
         expect(calls[0].init?.method ?? 'GET').toBe('GET');
         expect(matches).toHaveLength(3);
         expect(matches.map((m) => m.id)).toEqual(['af-1', 'af-2', 'af-3']);
-        expect(matches[0].aiPrediction?.prediction).toBe('Home wins');
-        expect((matches[1].aiPrediction?.confidence as unknown)).toBe('55');
+        const firstAi = matches[0].aiPrediction;
+        const secondAi = matches[1].aiPrediction;
+        expect(firstAi && 'prediction' in firstAi ? firstAi.prediction : undefined).toBe('Home wins');
+        expect(secondAi && 'confidence' in secondAi ? secondAi.confidence : undefined).toBe('55');
     });
 
     it('GET /matches/by-id maps string odds and snake_case AI fields without dropping the pick', async () => {

@@ -10,6 +10,8 @@ export interface MembershipAccess {
     source: 'server' | 'cached';
     plan: 'vip' | 'paid' | 'both' | 'none';
     expiresAt: string | null;
+    /** Timestamp of the last successful server refresh (drives list refetches). */
+    fetchedAt: number;
     refresh: () => Promise<void>;
     canView: (tier: TierInput) => boolean;
     isLockedFor: (tier: TierInput) => boolean;
@@ -30,6 +32,7 @@ export function useMembershipAccess(): MembershipAccess {
         source: membership.source,
         plan: membership.plan,
         expiresAt: membership.expiresAt,
+        fetchedAt: membership.fetchedAt,
         refresh: membership.refresh,
         canView: (tier: TierInput) => canViewTier(tier, membership),
         isLockedFor: (tier: TierInput) => isLockedForTier(tier, membership),

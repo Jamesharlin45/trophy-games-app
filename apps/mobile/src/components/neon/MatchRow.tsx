@@ -26,6 +26,7 @@ import i18n from '../../locales';
 import { Card } from '../design/Card';
 import { Badge } from '../design/Badge';
 import { TierBadge, isTierLocked, tierBadgeFor } from '../TierBadge';
+import { isMaskedPrediction } from '../../utils/matchData';
 import { withAlpha } from './tokens';
 
 export interface MatchRowProps {
@@ -101,7 +102,10 @@ export function MatchRow({ match, access, footer, lockFinished = false, onOpen }
 
     // Shared tier vocabulary everywhere. By default finished matches never
     // lock (match detail + other feeds); Analysis opts into lockFinished.
-    const locked = isTierLocked(match.matchType, access) && (lockFinished || !finished);
+    // A server-masked prediction (aiPrediction: { locked: true }) also shows
+    // the lock so a non-member never sees an empty or crashing row.
+    const masked = isMaskedPrediction(match.aiPrediction);
+    const locked = (isTierLocked(match.matchType, access) || masked) && (lockFinished || !finished);
     const showLock = locked;
     const lockLabel = i18n.t(`tierBadge.${tierBadgeFor(match.matchType).labelKey}`);
 

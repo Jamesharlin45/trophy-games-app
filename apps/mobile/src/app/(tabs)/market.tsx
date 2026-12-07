@@ -83,6 +83,7 @@ function MembershipStoreScreen() {
                         }
                     }
                     showPurchaseSuccess({ tier, planTitle: planTitleFor(productId), expiresAt });
+                    await membership.refresh();
                     if (deviceId) {
                         const info = { deviceId, purchaseToken };
                         setEmailPurchase(info);

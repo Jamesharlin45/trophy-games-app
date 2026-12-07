@@ -9,7 +9,7 @@
  */
 
 import React, { act } from 'react';
-import { fireEvent, render } from '@testing-library/react-native';
+import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import type { MatchData } from '@trophy-games/shared';
 
 jest.mock('expo-router', () => require('./helpers/mockModules').createRouterMock());
@@ -42,6 +42,7 @@ jest.mock('../src/api/client', () => {
 import MatchDetailScreen from '../src/app/match/[id]';
 import VIPTipsScreen from '../src/app/(tabs)/vip';
 import MembershipStoreScreen from '../src/app/(tabs)/market';
+import { api } from '../src/api/client';
 import { ThemeProvider } from '../src/context/ThemeContext';
 import { LanguageProvider } from '../src/context/LanguageContext';
 import { UserProvider } from '../src/context/UserContext';
@@ -131,6 +132,10 @@ describe('membership locking uses one provider (video repro)', () => {
         resetEnv();
         jest.clearAllMocks();
         i18n.locale = 'en';
+    });
+
+    afterEach(() => {
+        jest.restoreAllMocks();
     });
 
     it('member VIP sees VIP match unlocked in details (not "Prediction locked")', async () => {
@@ -285,5 +290,55 @@ describe('membership locking uses one provider (video repro)', () => {
         // Should use cached active answer (not locked)
         expect(screen.queryByText('Prediction locked')).toBeNull();
         expectTextVisible(screen, 'Over 2.5 goals');
+    });
+
+    it('renders the lock for server-masked VIP and Paid payloads without crashing', async () => {
+        env.membership.vip = { status: 'none' };
+        env.membership.paid = { status: 'none' };
+
+        const maskedVip: MatchData = {
+            ...vipMatch(),
+            aiPrediction: { locked: true } as unknown as MatchData['aiPrediction'],
+        };
+        const vip = await renderMatchDetail(maskedVip);
+        expectTextVisible(vip, 'Prediction locked');
+        expectTextVisible(vip, 'Unlock with VIP');
+
+        const maskedPaid: MatchData = {
+            ...paidMatch(),
+            aiPrediction: null as unknown as MatchData['aiPrediction'],
+        };
+        const paid = await renderMatchDetail(maskedPaid);
+        expectTextVisible(paid, 'Prediction locked');
+        expectTextVisible(paid, 'Unlock with Premium');
+    });
+
+    it('refetches the visible VIP list after verify-token succeeds', async () => {
+        env.membership.vip = { status: 'approved' };
+        env.membership.paid = { status: 'none' };
+        env.matchesByType.vip = [vipMatch()];
+
+        jest.spyOn(api.tokens, 'verifyToken').mockImplementation(async () => {
+            // The server activates the token; the next membership refresh sees it.
+            env.membership.vip = { status: 'active' };
+            return { valid: true, type: 'vip' };
+        });
+
+        const screen = await renderWithProviders(
+            <>
+                <VIPTipsScreen />
+                <MembershipStoreScreen />
+            </>,
+        );
+
+        const input = screen.getByPlaceholderText(i18n.t('market.tokenPlaceholder'));
+        await act(async () => { fireEvent.changeText(input, 'VIP-TEST-TOKEN'); });
+        const activate = screen.getByText(i18n.t('market.activateBtn'));
+        await act(async () => { fireEvent.press(activate); });
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+        await waitFor(() => expectTextVisible(screen, 'Fixture Town'));
+        expect(screen.queryByText('Prediction locked')).toBeNull();
     });
 });

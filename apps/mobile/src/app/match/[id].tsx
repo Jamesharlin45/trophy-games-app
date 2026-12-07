@@ -86,6 +86,7 @@ import {
     shareUrlFor,
     toFiniteNumber,
     xgOf,
+    isMaskedPrediction,
 } from '../../utils/matchData';
 import type { NormalizedAiPrediction, NormalizedOdds13 } from '../../utils/matchData';
 
@@ -217,8 +218,11 @@ function MatchDetailScreenInner() {
     const isLive = match ? isLiveMatch(match.status) : false;
     const isFinished = isFinishedMatch(match);
     const normalizedMatchTier = normalizeTier(match?.matchType);
-    // Lock is decided ONLY by the membership provider after status is known.
-    const tierLocked = access.isLockedFor(match?.matchType);
+    // Lock is decided by the membership provider after status is known. A
+    // server-masked payload (aiPrediction null or { locked: true }) also shows
+    // the lock for non-members instead of an empty or crashing prediction.
+    const predictionMasked = isMaskedPrediction(match?.aiPrediction);
+    const tierLocked = access.isLockedFor(match?.matchType) || (!isFinished && predictionMasked);
     const odds1x2: Odds13 = normalizedOdds(match?.detailedOdds?.ft?.['1x2']);
     const hasDetailedOdds = Boolean(odds1x2.home || odds1x2.draw || odds1x2.away);
     const kickoff = parseTimestamp(match?.timestamp);

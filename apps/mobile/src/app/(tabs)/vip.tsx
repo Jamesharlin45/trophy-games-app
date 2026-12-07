@@ -96,7 +96,7 @@ function VIPTipsScreen() {
                         planTitle: planTitleFor(productId),
                         expiresAt: result.alreadyRecorded ? undefined : result.expiresAt,
                     });
-                    await membership.refresh();
+                    await Promise.all([membership.refresh(), refetchMatches()]);
                 } else {
                     showPurchaseFailed({
                         message: result.reason || i18n.t('market.purchaseActivateBody'),
@@ -151,7 +151,7 @@ function VIPTipsScreen() {
         refetch: refetchMatches,
     } = useScreenQuery(
         () => api.matches.byTypeAndDate('vip', selectedDate, 100),
-        [selectedDate, memberStatus],
+        [selectedDate, memberStatus, membership.fetchedAt],
         { enabled: memberStatus === 'active', pollMs: 60000 },
     );
 
@@ -259,7 +259,7 @@ function VIPTipsScreen() {
                 setEnteringToken(false);
                 setTokenInput('');
                 Alert.alert(i18n.t('vip.accessGranted'), i18n.t('vip.welcomeVip'));
-                await membership.refresh();
+                await Promise.all([membership.refresh(), refetchMatches()]);
             } else {
                 Alert.alert(i18n.t('vip.invalidToken'), result.reason || i18n.t('vip.tokenInvalidMsg'));
             }

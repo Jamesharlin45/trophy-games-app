@@ -31,7 +31,7 @@ function FreeTipsScreen() {
         refetch,
     } = useScreenQuery(
         () => api.matches.byTypeAndDate('free', selectedDate, 100),
-        [selectedDate],
+        [selectedDate, access.fetchedAt],
         { pollMs: 60000 },
     );
 

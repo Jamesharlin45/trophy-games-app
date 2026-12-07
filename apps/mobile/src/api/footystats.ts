@@ -1,6 +1,6 @@
 import type { MatchData } from '@trophy-games/shared';
 import { api } from './client';
-import type { ApiMatch } from './client';
+import type { ApiAiPrediction, ApiMatch } from './client';
 
 const FOOTYSTATS_BASE_URL = 'http://us3.bot-hosting.net:20562';
 
@@ -41,7 +41,7 @@ export interface AppMatch {
   };
   homePPG?: number;
   awayPPG?: number;
-  aiPrediction?: MatchData['aiPrediction'];
+  aiPrediction?: ApiAiPrediction;
   matchType?: MatchData['matchType'];
 }
 

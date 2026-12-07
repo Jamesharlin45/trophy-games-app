@@ -97,7 +97,7 @@ function PaidTipsScreen() {
                         planTitle: planTitleFor(productId),
                         expiresAt: result.alreadyRecorded ? undefined : result.expiresAt,
                     });
-                    await membership.refresh();
+                    await Promise.all([membership.refresh(), refetchMatches()]);
                 } else {
                     showPurchaseFailed({
                         message: result.reason || i18n.t('market.purchaseActivateBody'),
@@ -149,7 +149,7 @@ function PaidTipsScreen() {
         refetch: refetchMatches,
     } = useScreenQuery(
         () => api.matches.byTypeAndDate('paid', selectedDate, 100),
-        [selectedDate, memberStatus],
+        [selectedDate, memberStatus, membership.fetchedAt],
         { enabled: memberStatus === 'active', pollMs: 60000 },
     );
 
@@ -257,7 +257,7 @@ function PaidTipsScreen() {
                 setEnteringToken(false);
                 setTokenInput('');
                 Alert.alert(i18n.t('paid.accessGranted'), i18n.t('paid.welcomePremium'));
-                await membership.refresh();
+                await Promise.all([membership.refresh(), refetchMatches()]);
             } else {
                 Alert.alert(i18n.t('paid.invalidToken'), result.reason || i18n.t('paid.tokenInvalidMsg'));
             }
