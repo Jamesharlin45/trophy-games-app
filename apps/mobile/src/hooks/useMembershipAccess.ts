@@ -1,51 +1,40 @@
-import { useEffect, useMemo, useState } from 'react';
-import * as Application from 'expo-application';
-import { api } from '../api/client';
-import { useScreenQuery } from './useLiveQuery';
-import { useUser } from '../context/UserContext';
-import { recordMembershipStatus } from '../lib/connectionDiagnostics';
+import { useMembership, canViewTier, isLockedForTier } from '../context/MembershipContext';
+import type { TierInput } from '../context/MembershipContext';
 
 export interface MembershipAccess {
     paid: boolean;
     vip: boolean;
     loading: boolean;
     deviceId: string;
+    status: 'loading' | 'active' | 'none' | 'error';
+    source: 'server' | 'cached';
+    plan: 'vip' | 'paid' | 'both' | 'none';
+    expiresAt: string | null;
+    /** Timestamp of the last successful server refresh (drives list refetches). */
+    fetchedAt: number;
+    refresh: () => Promise<void>;
+    canView: (tier: TierInput) => boolean;
+    isLockedFor: (tier: TierInput) => boolean;
 }
 
+/**
+ * Compatibility wrapper over the single MembershipProvider.
+ * All screens must read membership through this or useMembership().
+ */
 export function useMembershipAccess(): MembershipAccess {
-    const [deviceId, setDeviceId] = useState('');
-
-    useEffect(() => {
-        const id = Application.applicationId + '_' + (Application.nativeApplicationVersion || 'v1');
-        setDeviceId(id);
-    }, []);
-
-    const { username } = useUser();
-
-    const { data: paidStatus, loaded: paidLoaded } = useScreenQuery(
-        () => api.tokens.getMembershipStatus(deviceId, 'paid', username || undefined),
-        [deviceId, username],
-        { enabled: Boolean(deviceId), pollMs: 60000 },
-    );
-
-    const { data: vipStatus, loaded: vipLoaded } = useScreenQuery(
-        () => api.tokens.getMembershipStatus(deviceId, 'vip', username || undefined),
-        [deviceId, username],
-        { enabled: Boolean(deviceId), pollMs: 60000 },
-    );
-
-    useEffect(() => {
-        if (paidLoaded) recordMembershipStatus('paid', paidStatus?.status);
-        if (vipLoaded) recordMembershipStatus('vip', vipStatus?.status);
-    }, [paidLoaded, paidStatus?.status, vipLoaded, vipStatus?.status]);
-
-    return useMemo(() => {
-        const loading = !deviceId || !paidLoaded || !vipLoaded;
-        return {
-            paid: paidStatus?.status === 'active',
-            vip: vipStatus?.status === 'active',
-            loading,
-            deviceId,
-        };
-    }, [deviceId, paidLoaded, paidStatus?.status, vipLoaded, vipStatus?.status]);
+    const membership = useMembership();
+    return {
+        paid: membership.paidActive,
+        vip: membership.vipActive,
+        loading: membership.status === 'loading',
+        deviceId: membership.deviceId,
+        status: membership.status,
+        source: membership.source,
+        plan: membership.plan,
+        expiresAt: membership.expiresAt,
+        fetchedAt: membership.fetchedAt,
+        refresh: membership.refresh,
+        canView: (tier: TierInput) => canViewTier(tier, membership),
+        isLockedFor: (tier: TierInput) => isLockedForTier(tier, membership),
+    };
 }

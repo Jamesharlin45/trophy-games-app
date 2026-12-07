@@ -20,6 +20,8 @@ export interface AiPredictionInput {
     reasoning?: unknown;
     sources?: unknown;
     risk?: unknown;
+    /** Server-side mask: `{ locked: true }` when access was not proven. */
+    locked?: unknown;
 }
 
 export interface NormalizedAiPrediction {
@@ -220,6 +222,11 @@ export function impliedProbabilities(
 /** First non-empty pick/suggestedBet/prediction, or undefined. */
 export function pickTextFrom(ai: AiPredictionInput | null | undefined): string | undefined {
     return asString(ai?.pick) ?? asString(ai?.suggestedBet) ?? asString(ai?.prediction);
+}
+
+/** True when the server masked a VIP/Paid prediction instead of sending it. */
+export function isMaskedPrediction(ai: AiPredictionInput | null | undefined): boolean {
+    return typeof ai === 'object' && ai !== null && ai.locked === true;
 }
 
 /** Normalized reasoning lines (non-empty strings, deduplicated, first 5 kept later by caller). */

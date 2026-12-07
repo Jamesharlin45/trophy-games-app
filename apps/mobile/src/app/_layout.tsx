@@ -15,6 +15,7 @@ import i18n from '../locales';
 import { ThemeProvider as AppThemeProvider, useTheme } from '../context/ThemeContext';
 import type { ThemeColors } from '../theme/colors';
 import { UserProvider, useUser } from '../context/UserContext';
+import { MembershipProvider } from '../context/MembershipContext';
 import { DialogProvider } from '../context/DialogContext';
 import { LanguageProvider } from '../context/LanguageContext';
 import { usePushNotifications } from '../hooks/usePushNotifications';
@@ -210,6 +211,7 @@ function AppContent() {
     }, [isDark, themeColors.background, themeColors.border]);
 
     return (
+        <MembershipProvider>
         <DialogProvider>
         <ThemeProvider value={isDark ? DarkTheme : DefaultTheme}>
             <StatusBar style={isDark ? 'light' : 'dark'} />
@@ -268,6 +270,7 @@ function AppContent() {
             </View>
         </ThemeProvider>
         </DialogProvider>
+        </MembershipProvider>
     );
 }
 

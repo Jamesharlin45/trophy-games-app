@@ -47,6 +47,7 @@ import { ThemeProvider } from '../src/context/ThemeContext';
 import { LanguageProvider } from '../src/context/LanguageContext';
 import { UserProvider } from '../src/context/UserContext';
 import { DialogProvider } from '../src/context/DialogContext';
+import { MembershipProvider } from '../src/context/MembershipContext';
 import { env, resetEnv, todayKey } from './helpers/testEnv';
 import { expectTextVisible, expectVisible, findVisibilityProblems } from './helpers/visibility';
 import i18n from '../src/locales';
@@ -80,13 +81,17 @@ async function renderScreen(Component: React.ComponentType) {
         <ThemeProvider>
             <LanguageProvider>
                 <UserProvider>
-                    <DialogProvider>
-                        <Component />
-                    </DialogProvider>
+                    <MembershipProvider>
+                        <DialogProvider>
+                            <Component />
+                        </DialogProvider>
+                    </MembershipProvider>
                 </UserProvider>
             </LanguageProvider>
         </ThemeProvider>,
     );
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     return result;
 }
 

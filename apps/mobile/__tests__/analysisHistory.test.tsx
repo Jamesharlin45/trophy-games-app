@@ -44,6 +44,7 @@ import { ThemeProvider } from '../src/context/ThemeContext';
 import { LanguageProvider } from '../src/context/LanguageContext';
 import { UserProvider } from '../src/context/UserContext';
 import { DialogProvider } from '../src/context/DialogContext';
+import { MembershipProvider } from '../src/context/MembershipContext';
 import { FIXTURE_A_UPCOMING_FREE } from './helpers/fixtures';
 import { env, resetEnv, todayKey } from './helpers/testEnv';
 import { expectTextVisible, expectVisible } from './helpers/visibility';
@@ -78,9 +79,11 @@ async function renderAnalysis() {
         <ThemeProvider>
             <LanguageProvider>
                 <UserProvider>
-                    <DialogProvider>
+                    <MembershipProvider>
+                        <DialogProvider>
                         <WinsScreen />
                     </DialogProvider>
+                    </MembershipProvider>
                 </UserProvider>
             </LanguageProvider>
         </ThemeProvider>,
@@ -297,6 +300,38 @@ describe('Analysis finished-match feed', () => {
         expect(screen.queryAllByTestId('tier-lock-icon')).toHaveLength(0);
         expect(screen.queryByText('Prediction locked')).toBeNull();
         expect(screen.queryByText('Unlock')).toBeNull();
+    });
+
+    it('shows the lock for server-masked predictions without crashing', async () => {
+        env.membership = { vip: { status: 'none' }, paid: { status: 'none' } };
+        env.history = {
+            matches: [
+                historyMatch({
+                    id: 'm-vip-masked',
+                    homeTeam: 'Masked VIP FC',
+                    matchType: 'vip',
+                    result: 'pending',
+                    aiPrediction: { locked: true },
+                }),
+                historyMatch({
+                    id: 'm-paid-masked',
+                    homeTeam: 'Masked Premium FC',
+                    matchType: 'paid',
+                    result: 'pending',
+                    aiPrediction: null,
+                }),
+            ],
+            strikeRate: 0,
+            strikeRate30d: 0,
+        };
+
+        const screen = await renderAnalysis();
+        await waitFor(() => expectTextVisible(screen, 'Prediction locked'));
+
+        expectVisible(screen.getByText('Masked VIP FC'));
+        expectVisible(screen.getByText('Masked Premium FC'));
+        expect(screen.queryAllByTestId('tier-lock-icon').length).toBeGreaterThanOrEqual(2);
+        expect(screen.queryAllByText('Unlock').length).toBeGreaterThanOrEqual(2);
     });
 
     it('opens match details from a finished row with the final score in the payload', async () => {

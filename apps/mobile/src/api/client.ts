@@ -8,6 +8,8 @@
 
 import type { MatchData } from '@trophy-games/shared';
 import { recordApiRequest, setApiHost } from '../lib/connectionDiagnostics';
+import { getAppIdentity } from '../utils/appInfo';
+import { getDeviceId } from '../utils/deviceId';
 
 const RAW_BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? '';
 
@@ -53,8 +55,19 @@ export function toApiError(error: unknown): ApiError {
 
 export type MatchTier = 'free' | 'paid' | 'vip' | 'unassigned';
 
+/** Server-side mask for VIP/Paid predictions without membership. */
+export interface MaskedAiPrediction {
+    locked: true;
+}
+
+/** A prediction is either the full payload, a mask, or absent. */
+export type ApiAiPrediction = MatchData['aiPrediction'] | MaskedAiPrediction | null;
+
 /** A match document as returned by the API (same shape as the old Convex doc). */
-export type ApiMatch = MatchData & { _id?: string };
+export type ApiMatch = Omit<MatchData, 'aiPrediction'> & {
+    _id?: string;
+    aiPrediction?: ApiAiPrediction;
+};
 
 /** Result vocabulary of GET /api/app/matches/history. The deployed route
  * returns 'pending' | 'win' | 'lose' | 'draw'; older payloads used
@@ -182,6 +195,30 @@ function readErrorMessage(body: unknown): string | null {
     return typeof candidate === 'string' ? candidate : null;
 }
 
+/**
+ * Identification headers for every `/api/app/*` request.
+ *
+ * `X-Device-Id` is the install UUID from getDeviceId() (never a legacy id).
+ * It is omitted when the device id cannot be resolved, and the value is never
+ * logged, stored or included in diagnostics. Version/build are not secrets.
+ */
+async function identificationHeaders(): Promise<Record<string, string>> {
+    const headers: Record<string, string> = {};
+    try {
+        const deviceId = await getDeviceId();
+        if (typeof deviceId === 'string' && deviceId.trim().length > 0) {
+            headers['X-Device-Id'] = deviceId;
+        }
+    } catch {
+        // Best effort: the request still runs without the header.
+    }
+
+    const { version, build } = getAppIdentity();
+    headers['X-App-Version'] = version;
+    headers['X-App-Build'] = build;
+    return headers;
+}
+
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     if (!isApiConfigured) {
         throw new ApiError(
@@ -191,6 +228,11 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     }
 
     const url = `${API_BASE_URL}${API_PREFIX}${path}${buildQuery(options.query)}`;
+    const headers: Record<string, string> = {
+        Accept: 'application/json',
+        ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(await identificationHeaders()),
+    };
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
 
@@ -198,10 +240,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     try {
         response = await fetch(url, {
             method: options.method ?? 'GET',
-            headers: {
-                Accept: 'application/json',
-                ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
-            },
+            headers,
             body: options.body === undefined ? undefined : JSON.stringify(options.body),
             signal: controller.signal,
         });
