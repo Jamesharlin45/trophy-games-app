@@ -6,6 +6,7 @@ import { createDb } from '@/lib/db/client';
 import { getPublishedFinishedMatches, toAppResult } from '@/lib/db/matches';
 import type { DbMatch } from '@/lib/db/types';
 import { maybeSyncResultsAfter } from '@/lib/sync-results';
+import { enforceMatchesTierAccess, tierAccessHeaders } from '@/lib/tier-access';
 import {
     localDayOf,
     parseTimezoneOffset,
@@ -81,11 +82,17 @@ export async function GET(request: Request) {
             const day = matchLocalDay(m, tz);
             return day !== null && day >= since30 && day <= date;
         });
-        return NextResponse.json({
-            matches: dateMatches.map((m) => ({ ...m, result: historyResult(m) })),
+        const gatedDate = await enforceMatchesTierAccess(db, request, dateMatches.map((m) => ({ ...m, result: historyResult(m) })));
+        const res = NextResponse.json({
+            matches: gatedDate.matches,
             strikeRate: strikeRateOf(dateMatches),
             strikeRate30d: strikeRateOf(recentMatches),
         });
+        if (gatedDate.enforced) {
+            const headers = tierAccessHeaders();
+            for (const [k, v] of Object.entries(headers)) res.headers.set(k, v);
+        }
+        return res;
     } catch (error) {
         console.error('[API App Matches History] Error:', error);
         return NextResponse.json({ error: 'Failed to load matches' }, { status: 500 });

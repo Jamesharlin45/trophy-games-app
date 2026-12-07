@@ -786,6 +786,87 @@ function isPendingApprovalToken(token: AccessTokenLookupRow, now: Date): boolean
     );
 }
 
+/** True for a live, claimed access token that actually grants membership. */
+export function isActiveClaimedToken(
+    token: Pick<AccessTokenLookupRow, 'device_id' | 'type' | 'is_active' | 'is_claimed' | 'expires_at' | 'revoked_at'>,
+    now: Date,
+): boolean {
+    if (!token.is_active || !token.is_claimed) return false;
+    if (token.revoked_at) return false;
+    if (token.expires_at && new Date(token.expires_at) <= now) return false;
+    if (isLegacyDeviceId(token.device_id) && !legacyDeviceAccessAllowed()) return false;
+    return true;
+}
+
+/** Reason text for a token's current state (admin diagnostics; never exposes the token). */
+export function describeTokenState(
+    token: Pick<AccessTokenLookupRow, 'is_active' | 'is_claimed' | 'expires_at' | 'revoked_at'>,
+    now: Date,
+): string {
+    if (token.revoked_at) return `revoked at ${token.revoked_at}`;
+    if (token.expires_at && new Date(token.expires_at) <= now) return `expired at ${token.expires_at}`;
+    if (!token.is_active) return 'inactive';
+    if (!token.is_claimed) return 'token not claimed';
+    return 'active';
+}
+
+/**
+ * Exact server-side membership rule (used by status endpoint and tier enforcement):
+ * - Identity is the device id (UUID). Username is display-only and MUST NOT override device ownership.
+ * - A tier is active when the device owns a token for that tier that is active, claimed, not revoked,
+ *   not expired, and the device's purchase for that tier is not revoked. Legacy device ids are denied
+ *   unless LEGACY_DEVICE_ACCESS=true.
+ * - A purchase-backed Google Play token is still an access_tokens row (created claimed); no separate
+ *   purchase lookup is needed beyond the revoked-purchase guard.
+ * - Tiers are independent: a VIP token grants VIP access only; a Paid token grants Paid access only.
+ */
+export async function getDeviceTierAccess(
+    db: SupabaseClient,
+    input: { deviceId: string; type: TokenType; now?: Date },
+): Promise<{ active: boolean; token?: AccessTokenLookupRow; reason: string }> {
+    const now = input.now ?? new Date();
+    if (!isValidDeviceId(input.deviceId)) return { active: false, reason: 'invalid device id' };
+    if (isLegacyDeviceId(input.deviceId) && !legacyDeviceAccessAllowed()) {
+        return { active: false, reason: LEGACY_ACCESS_DENIED_REASON };
+    }
+
+    const { data, error } = await db
+        .from('access_tokens')
+        .select('*')
+        .eq('device_id', input.deviceId)
+        .eq('type', input.type)
+        .eq('is_active', true)
+        .order('created_at', { ascending: false });
+    if (error) throw new Error(error.message);
+    const rows = (data ?? []) as AccessTokenLookupRow[];
+
+    const live = rows.find((t) => isActiveClaimedToken(t, now));
+    if (live) {
+        if (await hasRevokedPurchase(db, live.device_id, live.type)) {
+            return { active: false, token: live, reason: 'purchase access was revoked' };
+        }
+        return { active: true, token: live, reason: 'active' };
+    }
+
+    // No active claimed token. Give a precise reason for the most relevant row.
+    const { data: anyRows } = await db
+        .from('access_tokens')
+        .select('*')
+        .eq('device_id', input.deviceId)
+        .eq('type', input.type)
+        .order('created_at', { ascending: false })
+        .limit(1);
+    const latest = ((anyRows ?? []) as AccessTokenLookupRow[])[0];
+    if (latest) {
+        if (await hasRevokedPurchase(db, latest.device_id, latest.type)) {
+            return { active: false, token: latest, reason: 'purchase access was revoked' };
+        }
+        return { active: false, token: latest, reason: describeTokenState(latest, now) };
+    }
+
+    return { active: false, reason: 'no token for this device and tier' };
+}
+
 /** api.tokens.getMembershipStatus — 'active' only for a live claimed token,
  * 'approved' only while the approved request's unclaimed token is still live,
  * otherwise 'none' (or a still-pending/rejected request state). */
@@ -797,33 +878,17 @@ export async function getMembershipStatus(
     if (legacyDenied) return { status: 'none' };
 
     const now = new Date();
-    let tokenRows: AccessTokenLookupRow[];
-    if (input.username) {
-        const { data } = await db
-            .from('access_tokens')
-            .select('*')
-            .eq('username', input.username)
-            .eq('type', input.type)
-            .eq('is_active', true);
-        tokenRows = (data ?? []) as AccessTokenLookupRow[];
-    } else {
-        const { data } = await db
-            .from('access_tokens')
-            .select('*')
-            .eq('device_id', input.deviceId)
-            .eq('type', input.type)
-            .eq('is_active', true);
-        tokenRows = (data ?? []) as AccessTokenLookupRow[];
-    }
+    // Device is the identity. Do NOT filter by username: purchase-backed and admin-issued tokens
+    // may have no username, and a username mismatch must not hide a real member's access.
+    const { data } = await db
+        .from('access_tokens')
+        .select('*')
+        .eq('device_id', input.deviceId)
+        .eq('type', input.type)
+        .eq('is_active', true);
+    const tokenRows = (data ?? []) as AccessTokenLookupRow[];
 
-    const validToken = tokenRows.find(
-        (t) =>
-            t.is_active === true &&
-            t.is_claimed === true &&
-            !t.revoked_at &&
-            (!t.expires_at || new Date(t.expires_at) > now) &&
-            !(isLegacyDeviceId(t.device_id) && !legacyDeviceAccessAllowed()),
-    );
+    const validToken = tokenRows.find((t) => isActiveClaimedToken(t, now));
     if (validToken && !(await hasRevokedPurchase(db, validToken.device_id, validToken.type))) {
         return { status: 'active', token: validToken.token, matchId: validToken.match_id ?? undefined };
     }
