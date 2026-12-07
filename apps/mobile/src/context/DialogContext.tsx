@@ -15,12 +15,11 @@ import type { ReactNode } from 'react';
 import { Linking } from 'react-native';
 import { usePathname } from 'expo-router';
 import { api } from '../api/client';
-import { useApiQuery } from '../hooks/useLiveQuery';
 import { useRestorePurchases } from '../hooks/useRestorePurchases';
 import { purchaseFlow } from '../utils/purchaseFlow';
 import { planTitleFor } from '../utils/planTitle';
-import { getDeviceId } from '../utils/deviceId';
 import i18n from '../locales';
+import { useMembership } from './MembershipContext';
 import { useUser } from './UserContext';
 import {
     NoConnectionDialog,
@@ -94,40 +93,14 @@ export function DialogProvider({ children }: { children: ReactNode }) {
     const pathname = usePathname();
     const onOnboarding = pathname === '/onboarding';
 
-    // Per-install device id (expo-secure-store + expo-crypto; never
-    // contains the app version). Fetched asynchronously like everywhere
-    // else — membership queries are gated on it being non-empty.
-    const [deviceId, setDeviceId] = useState<string>('');
-    useEffect(() => {
-        let cancelled = false;
-        void getDeviceId()
-            .then((id) => { if (!cancelled) setDeviceId(id); })
-            .catch(() => {});
-        return () => { cancelled = true; };
-    }, []);
-
     // Membership must be known before the subscription offer may appear.
-    const { username } = useUser();
-    const { data: vipStatus, loaded: vipLoaded } = useApiQuery(
-        () => api.tokens.getMembershipStatus(deviceId, 'vip', username || undefined),
-        [deviceId, username],
-        { enabled: deviceId.length > 0 },
-    );
-    const { data: paidStatus, loaded: paidLoaded } = useApiQuery(
-        () => api.tokens.getMembershipStatus(deviceId, 'paid', username || undefined),
-        [deviceId, username],
-        { enabled: deviceId.length > 0 },
-    );
-    const { data: activeSubscription, loaded: subscriptionLoaded } = useApiQuery(
-        () => api.purchases.getActiveSubscription(deviceId),
-        [deviceId],
-        { enabled: deviceId.length > 0 },
-    );
+    const membership = useMembership();
+    const deviceId = membership.deviceId;
 
-    const hasVip = vipStatus?.status === 'active' || activeSubscription?.tier === 'vip';
-    const hasPaid = paidStatus?.status === 'active' || activeSubscription?.tier === 'paid';
+    const hasVip = membership.vipActive;
+    const hasPaid = membership.paidActive;
     const hasAccess = hasVip || hasPaid;
-    const membershipLoading = !vipLoaded || !paidLoaded || !subscriptionLoaded;
+    const membershipLoading = membership.status === 'loading';
 
     const closeDialog = useCallback(() => {
         // A restored purchase offers its email backup right after the success
@@ -144,8 +117,8 @@ export function DialogProvider({ children }: { children: ReactNode }) {
         setPendingSubscription((previous) => previous ?? { greeting });
     }, []);
 
-    // One launch-time check per app session, once the username and the
-    // membership status are both known.
+    // One launch-time check per app session, once the membership status is known.
+    const { username } = useUser();
     useEffect(() => {
         if (launchCheckedRef.current) return;
         if (onOnboarding || !username || membershipLoading) return;
@@ -207,6 +180,7 @@ export function DialogProvider({ children }: { children: ReactNode }) {
     // with the same dialog as a fresh purchase.
     useRestorePurchases({
         onRestored: (restored) => {
+            void membership.refresh();
             // Only a restore that actually created a token needs the backup
             // email. An already-recorded purchase has no new token to send.
             const followUpEmail: EmailRequestSpec | undefined = restored.createdToken

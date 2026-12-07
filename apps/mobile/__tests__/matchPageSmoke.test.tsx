@@ -15,6 +15,8 @@ import React, { act } from 'react';
 import { fireEvent } from '@testing-library/react-native';
 import { render } from '@testing-library/react-native';
 import { ThemeProvider } from '../src/context/ThemeContext';
+import { UserProvider } from '../src/context/UserContext';
+import { MembershipProvider } from '../src/context/MembershipContext';
 import MatchDetailScreen from '../src/app/match/[id]';
 import { api, ApiError } from '../src/api/client';
 import { fetchMatchStats } from '../src/api/footystats';
@@ -59,6 +61,8 @@ jest.mock('expo-application', () => ({
     nativeApplicationVersion: '1.0.0',
     applicationName: 'Trophy Games',
 }));
+
+jest.mock('../src/utils/deviceId', () => ({ getDeviceId: async () => 'test-device-id' }));
 
 jest.mock('@expo/vector-icons', () => {
     const ReactMock = require('react');
@@ -121,6 +125,7 @@ jest.mock('../src/api/client', () => {
             ...actual.api,
             matches: { ...actual.api.matches, byId: jest.fn() },
             tokens: { ...actual.api.tokens, getMembershipStatus: jest.fn() },
+            purchases: { ...actual.api.purchases, getActiveSubscription: jest.fn() },
         },
     };
 });
@@ -208,6 +213,9 @@ async function renderMatch(opts: RenderOptions = {}) {
     (api.tokens.getMembershipStatus as jest.Mock).mockImplementation(
         () => new Promise(() => {}), // membership stays loading → OverviewContent shows skeleton, not crash
     );
+    (api.purchases.getActiveSubscription as jest.Mock).mockImplementation(
+        () => new Promise(() => {}),
+    );
     (fetchMatchStats as jest.Mock).mockImplementation(
         // null/undefined stats keep the page in the not-found/loading states.
         () => statsResult ?? Promise.resolve(null),
@@ -218,7 +226,11 @@ async function renderMatch(opts: RenderOptions = {}) {
 
     const result = await render(
         <ThemeProvider>
-            <MatchDetailScreen />
+            <UserProvider>
+                <MembershipProvider>
+                    <MatchDetailScreen />
+                </MembershipProvider>
+            </UserProvider>
         </ThemeProvider>,
     );
     await act(async () => {});

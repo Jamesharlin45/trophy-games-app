@@ -44,6 +44,7 @@ import { ThemeProvider } from '../src/context/ThemeContext';
 import { LanguageProvider } from '../src/context/LanguageContext';
 import { UserProvider } from '../src/context/UserContext';
 import { DialogProvider } from '../src/context/DialogContext';
+import { MembershipProvider } from '../src/context/MembershipContext';
 import { FIXTURE_A_UPCOMING_FREE } from './helpers/fixtures';
 import { env, resetEnv, todayKey } from './helpers/testEnv';
 import { expectTextVisible, expectVisible } from './helpers/visibility';
@@ -78,9 +79,11 @@ async function renderAnalysis() {
         <ThemeProvider>
             <LanguageProvider>
                 <UserProvider>
-                    <DialogProvider>
+                    <MembershipProvider>
+                        <DialogProvider>
                         <WinsScreen />
                     </DialogProvider>
+                    </MembershipProvider>
                 </UserProvider>
             </LanguageProvider>
         </ThemeProvider>,

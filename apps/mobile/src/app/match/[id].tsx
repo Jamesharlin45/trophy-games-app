@@ -41,7 +41,9 @@ import { AppButton } from '../../components/design/AppButton';
 import { Pill } from '../../components/design/Pill';
 import { ProgressBar } from '../../components/design/ProgressBar';
 import { onColor, readableAccent } from '../../components/neon/tokens';
-import { TierBadge, isTierLocked } from '../../components/TierBadge';
+import { TierBadge } from '../../components/TierBadge';
+import { normalizeTier } from '../../context/MembershipContext';
+import { SUBSCRIPTION_PRODUCTS } from '@trophy-games/shared/subscriptions';
 import i18n from '../../locales';
 import { setStringAsync as setClipboardString } from 'expo-clipboard';
 import { AppErrorBoundary } from '../../components/AppErrorBoundary';
@@ -214,7 +216,9 @@ function MatchDetailScreenInner() {
     // ---- Derived state (hooks first, so ordering stays stable) ----
     const isLive = match ? isLiveMatch(match.status) : false;
     const isFinished = isFinishedMatch(match);
-    const tierLocked = isTierLocked(match?.matchType, { paid: access.paid, vip: access.vip });
+    const normalizedMatchTier = normalizeTier(match?.matchType);
+    // Lock is decided ONLY by the membership provider after status is known.
+    const tierLocked = access.isLockedFor(match?.matchType);
     const odds1x2: Odds13 = normalizedOdds(match?.detailedOdds?.ft?.['1x2']);
     const hasDetailedOdds = Boolean(odds1x2.home || odds1x2.draw || odds1x2.away);
     const kickoff = parseTimestamp(match?.timestamp);
@@ -412,9 +416,14 @@ function MatchDetailScreenInner() {
                         pickText={pickText}
                         reasoningLines={reasoningList}
                         sourceList={sourceList}
-                        lockTier={match.matchType === 'vip' ? 'vip' : 'paid'}
+                        lockTier={normalizedMatchTier === 'vip' ? 'vip' : 'paid'}
                         isLocked={!isFinished && tierLocked}
-                        onUnlock={() => router.push('/(tabs)/market')}
+                        onUnlock={() => {
+                            const plan = normalizedMatchTier === 'vip'
+                                ? SUBSCRIPTION_PRODUCTS.VIP_MONTHLY.productId
+                                : SUBSCRIPTION_PRODUCTS.PAID_MONTHLY.productId;
+                            router.push({ pathname: '/(tabs)/market', params: { plan } });
+                        }}
                     />
                 ) : activeTab === 'form' ? (
                     <FormContent match={match} />

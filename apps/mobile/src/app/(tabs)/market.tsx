@@ -11,8 +11,6 @@ import { typography } from '../../theme/typography';
 import { SUBSCRIPTION_PRODUCTS, getTierForProduct } from '@trophy-games/shared/subscriptions';
 import { useIap, ProductSubscription } from '../../hooks/useIap';
 import { api } from '../../api/client';
-import { useScreenQuery } from '../../hooks/useLiveQuery';
-import { getDeviceId } from '../../utils/deviceId';
 import { withErrorBoundary } from '../../components/ScreenErrorBoundary';
 import { useNoConnectionDialog } from '../../hooks/useNoConnectionDialog';
 import { purchaseFlow } from '../../utils/purchaseFlow';
@@ -21,6 +19,7 @@ import { NeonButton } from '../../components/neon/NeonButton';
 import { onColor, readableAccent } from '../../components/neon/tokens';
 import { EmailTokenModal } from '../../components/EmailTokenModal';
 import i18n, { tArray } from '../../locales';
+import { useMembership } from '../../context/MembershipContext';
 
 type MemberStatus = 'none' | 'pending' | 'approved' | 'active' | 'loading';
 
@@ -29,12 +28,13 @@ function MembershipStoreScreen() {
     const styles = getStyles(themeColors, isDark);
     const accent = readableAccent(themeColors);
     const [refreshing, setRefreshing] = useState(false);
-    const [deviceId, setDeviceId] = useState('');
     const [tokenInput, setTokenInput] = useState('');
     const [showTokenInput, setShowTokenInput] = useState(false);
     const [verifyingToken, setVerifyingToken] = useState(false);
     const [requesting, setRequesting] = useState<string | null>(null);
     const [purchasing, setPurchasing] = useState<string | null>(null);
+    const membership = useMembership();
+    const deviceId = membership.deviceId;
 
     const { plan } = useLocalSearchParams<{ plan?: string }>();
     const { active, showPurchaseSuccess, showPurchaseFailed, showEmailRequest, joinTelegram } = useDialog();
@@ -103,84 +103,32 @@ function MembershipStoreScreen() {
         },
     });
 
-    // Get device ID on mount
-    useEffect(() => {
-        let cancelled = false;
-        void getDeviceId().then((id) => { if (!cancelled) setDeviceId(id); }).catch(() => {});
-        return () => { cancelled = true; };
-    }, []);
-
-    // Membership status for each tier.
-    const {
-        data: vipStatusData,
-        error: vipError,
-        loaded: vipLoaded,
-        refetch: refetchVip,
-    } = useScreenQuery(
-        () => api.tokens.getMembershipStatus(deviceId, 'vip', username || undefined),
-        [deviceId, username],
-        { enabled: Boolean(deviceId) },
-    );
-    const {
-        data: paidStatusData,
-        error: paidError,
-        loaded: paidLoaded,
-        refetch: refetchPaid,
-    } = useScreenQuery(
-        () => api.tokens.getMembershipStatus(deviceId, 'paid', username || undefined),
-        [deviceId, username],
-        { enabled: Boolean(deviceId) },
-    );
-
-    // Map API status to local status
-    const getLocalStatus = (
-        data: typeof vipStatusData,
-        loaded: boolean,
-    ): MemberStatus => {
-        if (!loaded) return 'loading';
-        if (!data) return 'none';
-        if (data.status === 'active') return 'active';
-        if (data.status === 'pending') return 'pending';
-        if (data.status === 'approved') return 'approved';
-        return 'none';
-    };
-
-    const vipTokenStatus = getLocalStatus(vipStatusData, vipLoaded);
-    const paidTokenStatus = getLocalStatus(paidStatusData, paidLoaded);
+    // Membership status comes from the single provider (server + cached fallback).
+    const vipTokenStatus: MemberStatus = membership.status === 'loading' ? 'loading' : (membership.vipStatus as MemberStatus);
+    const paidTokenStatus: MemberStatus = membership.status === 'loading' ? 'loading' : (membership.paidStatus as MemberStatus);
 
     // Status priority: real IAP purchase > manually granted access.
-    // If Google Play is connected but there is no active matching subscription,
-    // keep the user's manually issued/pending/approved access visible instead of hiding it as `none`.
-
     // VIP status is shared across weekly and monthly (same tier)
-    const vipStatus: MemberStatus = iapActiveSub?.tier === 'vip'
-        ? 'active'
-        : vipTokenStatus;
-    const paidStatus: MemberStatus = iapActiveSub?.tier === 'paid'
-        ? 'active'
-        : paidTokenStatus;
+    const vipStatus: MemberStatus = iapActiveSub?.tier === 'vip' ? 'active' : vipTokenStatus;
+    const paidStatus: MemberStatus = iapActiveSub?.tier === 'paid' ? 'active' : paidTokenStatus;
 
     const retryConnection = useCallback(async (): Promise<boolean> => {
         try {
-            await Promise.all([
-                api.tokens.getMembershipStatus(deviceId, 'vip', username || undefined),
-                api.tokens.getMembershipStatus(deviceId, 'paid', username || undefined),
-            ]);
-            await Promise.all([refetchVip(), refetchPaid(), iapRefresh()]);
+            await Promise.all([membership.refresh(), iapRefresh()]);
             return true;
         } catch {
             return false;
         }
-    }, [deviceId, username, refetchVip, refetchPaid, iapRefresh]);
+    }, [membership, iapRefresh]);
 
-    const connection = useNoConnectionDialog(vipError ?? paidError, retryConnection);
+    const connection = useNoConnectionDialog(null, retryConnection);
 
     const onRefresh = useCallback(async () => {
         connection.arm();
         setRefreshing(true);
-        await Promise.all([refetchVip(), refetchPaid(), iapRefresh()]);
+        await Promise.all([membership.refresh(), iapRefresh()]);
         setRefreshing(false);
-    }, [connection, refetchVip, refetchPaid, iapRefresh]);
+    }, [connection, membership, iapRefresh]);
 
     /** Submit the manual request with the address collected by the email dialog. */
     const submitManualRequest = async (type: 'vip' | 'paid', email: string) => {
@@ -229,7 +177,7 @@ function MembershipStoreScreen() {
                 Alert.alert(i18n.t('market.verifySuccessTitle'), i18n.t('market.verifySuccessBody'));
                 setShowTokenInput(false);
                 setTokenInput('');
-                await Promise.all([refetchVip(), refetchPaid()]);
+                await membership.refresh();
             } else {
                 Alert.alert(i18n.t('market.verifyInvalidTitle'), result.reason || i18n.t('market.verifyInvalidBody'));
             }
@@ -319,7 +267,23 @@ function MembershipStoreScreen() {
         );
     };
 
-    const isLoading = vipStatus === 'loading' || paidStatus === 'loading';
+    const membershipTimedOutRef = useRef(false);
+    const [membershipTimedOut, setMembershipTimedOut] = useState(false);
+    useEffect(() => {
+        if (membership.status !== 'loading') {
+            membershipTimedOutRef.current = false;
+            setMembershipTimedOut(false);
+            return;
+        }
+        const timer = setTimeout(() => {
+            membershipTimedOutRef.current = true;
+            setMembershipTimedOut(true);
+        }, 8000);
+        return () => clearTimeout(timer);
+    }, [membership.status]);
+
+    const isLoading = membership.status === 'loading' && !membershipTimedOut;
+    const showMembershipRetry = (membership.status === 'error' || membershipTimedOut) && membership.status !== 'active';
 
     // Helper: renders the action area for a subscription card
     const renderCardActions = (
@@ -334,6 +298,19 @@ function MembershipStoreScreen() {
                 <View style={styles.loadingRow}>
                     <View style={[styles.emptyBar, { backgroundColor: themeColors.surfaceElevated }]} />
                     <Text style={[styles.loadingText, { color: themeColors.mutedText }]}>{i18n.t('common.checking')}</Text>
+                </View>
+            );
+        }
+        if (showMembershipRetry && status !== 'active' && status !== 'approved' && status !== 'pending') {
+            return (
+                <View style={styles.actionGroup}>
+                    <NeonButton
+                        style={styles.subscribeBtn}
+                        onPress={() => { setMembershipTimedOut(false); void membership.refresh(); void iapRefresh(); }}
+                        accessibilityRole="button"
+                    >
+                        <Text style={[styles.subscribeBtnText, { color: themeColors.accentText }]}>{i18n.t('common.retry')}</Text>
+                    </NeonButton>
                 </View>
             );
         }

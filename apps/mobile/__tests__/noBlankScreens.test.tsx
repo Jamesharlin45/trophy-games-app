@@ -47,6 +47,7 @@ import { ThemeProvider } from '../src/context/ThemeContext';
 import { LanguageProvider } from '../src/context/LanguageContext';
 import { UserProvider } from '../src/context/UserContext';
 import { DialogProvider } from '../src/context/DialogContext';
+import { MembershipProvider } from '../src/context/MembershipContext';
 import { ScreenErrorBoundary } from '../src/components/ScreenErrorBoundary';
 import { readLastError } from '../src/lib/errorDiagnostics';
 import { env, resetEnv, todayKey } from './helpers/testEnv';
@@ -61,9 +62,11 @@ async function renderScreen(Component: React.ComponentType) {
         <ThemeProvider>
             <LanguageProvider>
                 <UserProvider>
-                    <DialogProvider>
+                    <MembershipProvider>
+                        <DialogProvider>
                         <Component />
                     </DialogProvider>
+                    </MembershipProvider>
                 </UserProvider>
             </LanguageProvider>
         </ThemeProvider>,

@@ -17,7 +17,6 @@ import { typography } from '../../theme/typography';
 import { api } from '../../api/client';
 import { useScreenQuery } from '../../hooks/useLiveQuery';
 import { safeString } from '../../utils/safeData';
-import { getDeviceId } from '../../utils/deviceId';
 import { getRequestEmail, saveRequestEmail } from '../../utils/requestEmail';
 import { joinTelegram } from '../../lib/telegram';
 import { withErrorBoundary } from '../../components/ScreenErrorBoundary';
@@ -28,6 +27,7 @@ import { purchaseFlow } from '../../utils/purchaseFlow';
 import { planTitleFor } from '../../utils/planTitle';
 import { useRouter } from 'expo-router';
 import i18n, { tArray } from '../../locales';
+import { useMembership } from '../../context/MembershipContext';
 
 type MemberStatus = 'none' | 'pending' | 'approved' | 'rejected' | 'active' | 'loading';
 
@@ -48,7 +48,6 @@ function VIPTipsScreen() {
     const [enteringToken, setEnteringToken] = useState(false);
     const [verifyingToken, setVerifyingToken] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
-    const [deviceId, setDeviceId] = useState('');
     const [requesting, setRequesting] = useState(false);
     const [emailDialogVisible, setEmailDialogVisible] = useState(false);
     const [sentDialogVisible, setSentDialogVisible] = useState(false);
@@ -57,28 +56,20 @@ function VIPTipsScreen() {
     const purchaseRetryRef = useRef<() => void>(() => {});
     const { username } = useUser();
     const { showEmailRequest, showPurchaseSuccess, showPurchaseFailed } = useDialog();
+    const membership = useMembership();
+    const deviceId = membership.deviceId;
+    const memberStatus: MemberStatus = membership.status === 'loading'
+        ? 'loading'
+        : (membership.vipStatus as MemberStatus);
+    const membershipError = membership.status === 'error' && membership.source !== 'cached'
+        ? new Error('Membership status unavailable')
+        : null;
 
     useEffect(() => {
         let cancelled = false;
-        void getDeviceId().then((id) => { if (!cancelled) setDeviceId(id); }).catch(() => {});
         void getRequestEmail().then((email) => { if (!cancelled) setSavedEmail(email); }).catch(() => {});
         return () => { cancelled = true; };
     }, []);
-
-    const {
-        data: membershipStatusData,
-        error: membershipError,
-        loaded: membershipLoaded,
-        refetch: refetchMembership,
-    } = useScreenQuery(
-        () => api.tokens.getMembershipStatus(deviceId, 'vip', username || undefined),
-        [deviceId, username],
-        { enabled: Boolean(deviceId), pollMs: 60000 },
-    );
-
-    const memberStatus: MemberStatus = membershipLoaded
-        ? (membershipStatusData?.status ?? 'none')
-        : 'loading';
 
     // ── Google Play Billing (optional — manual access still works) ──
     const {
@@ -105,7 +96,7 @@ function VIPTipsScreen() {
                         planTitle: planTitleFor(productId),
                         expiresAt: result.alreadyRecorded ? undefined : result.expiresAt,
                     });
-                    await refetchMembership();
+                    await membership.refresh();
                 } else {
                     showPurchaseFailed({
                         message: result.reason || i18n.t('market.purchaseActivateBody'),
@@ -192,9 +183,9 @@ function VIPTipsScreen() {
 
     const onRefresh = useCallback(async () => {
         setRefreshing(true);
-        await Promise.all([refetchMembership(), refetchMatches()]);
+        await Promise.all([membership.refresh(), refetchMatches()]);
         setRefreshing(false);
-    }, [refetchMembership, refetchMatches]);
+    }, [membership, refetchMatches]);
 
     const handleEmailSubmit = async (email: string): Promise<EmailSubmitResult> => {
         if (!deviceId) {
@@ -206,7 +197,7 @@ function VIPTipsScreen() {
                 await saveRequestEmail(email);
                 setEmailDialogVisible(false);
                 setSentDialogVisible(true);
-                await refetchMembership();
+                await membership.refresh();
                 return { ok: true };
             }
             const reason = safeString(result.reason);
@@ -235,7 +226,7 @@ function VIPTipsScreen() {
                 return { ok: false, error: result.reason || i18n.t('vip.requestFailed') };
             }
             Alert.alert(i18n.t('vip.requestSentTitle'), i18n.t('vip.requestSentBody'));
-            await refetchMembership();
+            await membership.refresh();
             return { ok: true };
         } catch {
             return { ok: false, error: i18n.t('vip.requestFailed') };
@@ -268,7 +259,7 @@ function VIPTipsScreen() {
                 setEnteringToken(false);
                 setTokenInput('');
                 Alert.alert(i18n.t('vip.accessGranted'), i18n.t('vip.welcomeVip'));
-                await refetchMembership();
+                await membership.refresh();
             } else {
                 Alert.alert(i18n.t('vip.invalidToken'), result.reason || i18n.t('vip.tokenInvalidMsg'));
             }
@@ -284,7 +275,7 @@ function VIPTipsScreen() {
             <View style={[styles.container, { backgroundColor: themeColors.background }]}>
                 <ScreenErrorState
                     message={membershipError.message}
-                    onRetry={() => void refetchMembership()}
+                    onRetry={() => void membership.refresh()}
                 />
             </View>
         );
