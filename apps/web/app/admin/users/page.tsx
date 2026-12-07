@@ -4,6 +4,8 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { ShieldAlert, ShieldCheck, RefreshCw, Ban, UserCheck, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import { getDeviceDisplayCode, isLegacyDeviceId } from '@/lib/device-id';
+import { MemberCheckCard } from './MemberCheckCard';
+import { TierEnforcementCard } from './TierEnforcementCard';
 
 interface User {
     _id: string;
@@ -73,6 +75,9 @@ export default function AdminUsersPage() {
                     <RefreshCw size={14} />Refresh
                 </button>
             </div>
+
+            <MemberCheckCard />
+            <TierEnforcementCard />
 
             <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 overflow-hidden">
                 {loading ? (

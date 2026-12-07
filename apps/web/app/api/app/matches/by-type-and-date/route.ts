@@ -3,6 +3,7 @@ import { triggerDueEmailsIfDue } from '@/lib/email-opportunistic';
 import { createDb } from '@/lib/db/client';
 import { getByTypeAndDate } from '@/lib/db/matches';
 import type { MatchTier } from '@/lib/db/types';
+import { enforceMatchesTierAccess, tierAccessHeaders } from '@/lib/tier-access';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -46,10 +47,17 @@ export async function GET(request: Request) {
     }
 
     try {
-        return NextResponse.json(await getByTypeAndDate(db, matchType, date, limit, {
+        const matches = await getByTypeAndDate(db, matchType, date, limit, {
             excludeUnpublishedPicks: matchType === 'unassigned',
             excludeVoid: true,
-        }));
+        });
+        const gated = await enforceMatchesTierAccess(db, request, matches);
+        const res = NextResponse.json(gated.matches);
+        if (gated.enforced) {
+            const headers = tierAccessHeaders();
+            for (const [k, v] of Object.entries(headers)) res.headers.set(k, v);
+        }
+        return res;
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.error('[API App Matches ByTypeAndDate] Error:', message);

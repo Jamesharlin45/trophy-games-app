@@ -22,6 +22,8 @@ export type AuditAction =
   | 'token.deleted'
   | 'token.reactivated'
   | 'token.extended'
+  | 'token.claimed'
+  | 'token.rebound'
   | 'request.approved'
   | 'request.rejected'
   | 'request.revoked'
