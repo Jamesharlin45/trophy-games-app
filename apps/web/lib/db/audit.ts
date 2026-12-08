@@ -30,7 +30,9 @@ export type AuditAction =
   | 'request.deleted'
   | 'settle'
   | 'cleanup'
-  | 'revoke_all_after';
+  | 'revoke_all_after'
+  | 'goals.prediction'
+  | 'goals.publish';
 
 export interface AuditInput {
   action: AuditAction;

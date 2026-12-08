@@ -423,3 +423,59 @@ ALTER TABLE alerts ADD COLUMN IF NOT EXISTS match_id uuid NULL REFERENCES matche
 ALTER TABLE analysis_results ADD COLUMN IF NOT EXISTS approve_report jsonb NULL;
 ALTER TABLE analysis_results ALTER COLUMN convex_id SET DEFAULT gen_random_uuid()::text;
 ALTER TABLE analysis_results ALTER COLUMN convex_created_at SET DEFAULT now()::text;
+
+-- ---------------------------------------------------------------------------
+-- Goals Predictor (web admin only). Safe to re-run.
+--
+-- `team_recent_results` is the 24-hour cache of a team's last five finished
+-- matches at one venue (home or away). `fixtures` stores the normalised
+-- TeamRecentMatch[] array; timestamps are ISO strings.
+--
+-- `goal_predictions` stores drafts and published Goals Predictor picks. A
+-- match has at most one row (unique match_id). Publishing writes the tier and
+-- matches.ai_prediction; `status`/`tier`/`published_at` record the outcome.
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS team_recent_results (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    team_id bigint NOT NULL,
+    venue text NOT NULL CHECK (venue IN ('home', 'away')),
+    scope text NOT NULL,
+    fixtures jsonb NOT NULL DEFAULT '[]'::jsonb,
+    complete boolean NOT NULL DEFAULT false,
+    fetched_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS team_recent_results_by_key
+    ON team_recent_results (team_id, venue, scope);
+CREATE INDEX IF NOT EXISTS team_recent_results_by_expiry
+    ON team_recent_results (expires_at);
+
+ALTER TABLE team_recent_results ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON team_recent_results FROM PUBLIC, anon, authenticated;
+
+CREATE TABLE IF NOT EXISTS goal_predictions (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    match_id uuid NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+    external_id text NOT NULL,
+    home_last5 jsonb NOT NULL DEFAULT '[]'::jsonb,
+    away_last5 jsonb NOT NULL DEFAULT '[]'::jsonb,
+    model jsonb NOT NULL,
+    picks jsonb NOT NULL,
+    ai jsonb NULL,
+    status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published')),
+    tier text NULL CHECK (tier IN ('free', 'paid', 'vip')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    published_at timestamptz NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS goal_predictions_by_match
+    ON goal_predictions (match_id);
+CREATE INDEX IF NOT EXISTS goal_predictions_by_status
+    ON goal_predictions (status);
+CREATE INDEX IF NOT EXISTS goal_predictions_by_external_id
+    ON goal_predictions (external_id);
+
+ALTER TABLE goal_predictions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON goal_predictions FROM PUBLIC, anon, authenticated;

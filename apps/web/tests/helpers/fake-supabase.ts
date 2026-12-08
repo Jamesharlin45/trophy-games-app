@@ -28,6 +28,8 @@ const TIMESTAMPTZ_COLUMNS: Record<string, ReadonlySet<string>> = {
     analysis_results: new Set(['created_at']),
     email_outbox: new Set(['send_after', 'sent_at', 'cancelled_at', 'created_at']),
     sync_state: new Set(['last_synced_at', 'results_synced_at']),
+    team_recent_results: new Set(['fetched_at', 'expires_at']),
+    goal_predictions: new Set(['created_at', 'published_at']),
 };
 
 /** PostgREST returns SQL defaults for omitted nullable columns. Without these

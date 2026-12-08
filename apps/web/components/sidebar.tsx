@@ -17,6 +17,7 @@ import {
     Target,
     PlusCircle,
     ShieldAlert,
+    Goal,
 } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -38,6 +39,7 @@ const adminItems = [
     { name: 'Access Tokens', href: '/admin/tokens', icon: Key },
     { name: 'Requests', href: '/admin/requests', icon: UserCog },
     { name: 'Predictions', href: '/admin/predictions', icon: Target },
+    { name: 'Goals Predictor', href: '/goals', icon: Goal },
     { name: 'Security', href: '/admin/security', icon: ShieldAlert },
     { name: 'Add Match', href: '/matches?action=new', icon: PlusCircle },
 ];
