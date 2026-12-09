@@ -8,6 +8,7 @@ import {
     settleSelectedMatches,
     type SettlementOptions,
 } from '@/lib/settlement';
+import { getApiFootballBlockMessage } from '@/lib/api-football-hub';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -35,6 +36,27 @@ export async function POST(req: Request) {
     if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
+
+    const block = await getApiFootballBlockMessage(db);
+    if (block) {
+        // The Matches page surfaces `error`, so it shows the pause/cap reason
+        // instead of a misleading "settled 0" toast.
+        return NextResponse.json({
+            success: false,
+            skipped: true,
+            reason: block.reason,
+            message: block.message,
+            error: block.message,
+            requested: 0,
+            found: 0,
+            settled: 0,
+            won: 0,
+            lost: 0,
+            void: 0,
+            aiUsed: 0,
+            apiRequestsUsed: 0,
+        });
+    }
 
     let body: Record<string, unknown>;
     try {

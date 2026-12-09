@@ -2,6 +2,10 @@ import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { requireAdmin } from '@/lib/admin-auth';
 import { runGoalsPredictions } from '@/lib/goals/run';
+import {
+    getApiFootballBlockMessage,
+    getApiFootballBudgetSnapshot,
+} from '@/lib/api-football-hub';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,12 +40,31 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Select at least one fixture' }, { status: 400 });
     }
 
+    const block = await getApiFootballBlockMessage(db);
+    if (block) {
+        const snapshot = await getApiFootballBudgetSnapshot(db);
+        return NextResponse.json({
+            ok: true,
+            skipped: true,
+            reason: block.reason,
+            message: block.message,
+            cards: [],
+            apiRequestsUsed: 0,
+            requestEstimate: 0,
+            sequenceSource: record.exactSequences === true ? 'exact' : 'predictions',
+            remaining: snapshot.effectiveRemaining,
+            budgetStopped: block.message,
+            errors: [block.message],
+        });
+    }
+
     try {
         const result = await runGoalsPredictions(db, {
             date,
             matchIds,
             useAi: record.useAi !== false,
             sameLeagueOnly: record.sameLeagueOnly === true,
+            exactSequences: record.exactSequences === true,
         });
         return NextResponse.json(result);
     } catch (error) {

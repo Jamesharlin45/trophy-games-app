@@ -1009,8 +1009,6 @@ export async function runAutomatedAnalysis(
     db: SupabaseClient,
     input: { date: string },
 ): Promise<RunAutomatedAnalysisResult> {
-    const apiFootballKey = process.env.API_FOOTBALL_KEY?.trim();
-    if (!apiFootballKey) throw new Error('API_FOOTBALL_KEY is not configured');
     const deepSeekApiKey = process.env.DEEPSEEK_API_KEY?.trim();
     if (!deepSeekApiKey) throw new Error('DEEPSEEK_API_KEY is not configured');
     const errors: string[] = [];
@@ -1039,7 +1037,7 @@ export async function runAutomatedAnalysis(
     // 3. /predictions?fixture= for each shortlisted match (≤ MAX_PREDICTION_CALLS).
     const predictions = new Map<number, ApiFixturePrediction>();
     for (const match of shortlist) {
-        const result = await fetchFixturePrediction(match.id);
+        const result = await fetchFixturePrediction(match.id, 'analysis');
         if (result.ok && result.prediction && hasPredictionData(result.prediction)) {
             predictions.set(match.id, result.prediction);
         } else {

@@ -479,3 +479,138 @@ CREATE INDEX IF NOT EXISTS goal_predictions_by_external_id
 
 ALTER TABLE goal_predictions ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON goal_predictions FROM PUBLIC, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- API-Football gateway (web only). Safe to re-run.
+--
+-- `api_usage` counts every outbound attempt before it happens. The primary key
+-- is (day, feature, endpoint, status), so the same feature/endpoint accumulates
+-- a count for the UTC day. Failed attempts are counted too.
+--
+-- `api_state` is the singleton (id = 1) kill switch / suspension / provider
+-- budget state. `settings.features` holds the per-feature on/off switches.
+--
+-- `api_cache` is the central response cache; `empty` records negative caching
+-- of an empty API response so a miss is not re-requested immediately.
+--
+-- `api_capabilities` stores the latest capability probe (plan allowances and
+-- the exact error text), always under id = 'latest'.
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS api_usage (
+    day date NOT NULL,
+    feature text NOT NULL,
+    endpoint text NOT NULL,
+    status text NOT NULL,
+    count integer NOT NULL DEFAULT 0,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (day, feature, endpoint, status)
+);
+
+CREATE INDEX IF NOT EXISTS api_usage_by_day_feature
+    ON api_usage (day, feature);
+
+CREATE TABLE IF NOT EXISTS api_state (
+    id integer PRIMARY KEY DEFAULT 1,
+    disabled boolean NOT NULL DEFAULT false,
+    paused_until timestamptz NULL,
+    paused_reason text NULL,
+    provider_remaining integer NULL,
+    provider_day date NULL,
+    settings jsonb NOT NULL DEFAULT '{}'::jsonb,
+    recent_errors jsonb NOT NULL DEFAULT '[]'::jsonb,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Migration for databases created before the provider day was tracked.
+ALTER TABLE api_state ADD COLUMN IF NOT EXISTS provider_day date NULL;
+
+CREATE TABLE IF NOT EXISTS api_cache (
+    key text PRIMARY KEY,
+    payload jsonb NOT NULL,
+    fetched_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    empty boolean NOT NULL DEFAULT false
+);
+
+CREATE INDEX IF NOT EXISTS api_cache_by_expiry
+    ON api_cache (expires_at);
+
+CREATE TABLE IF NOT EXISTS api_capabilities (
+    id text PRIMARY KEY DEFAULT 'latest',
+    probed_at timestamptz NULL,
+    plan text NULL,
+    active boolean NULL,
+    requests_today integer NULL,
+    daily_limit integer NULL,
+    fixtures_by_date boolean NULL,
+    fixtures_by_ids boolean NULL,
+    last_parameter boolean NULL,
+    predictions boolean NULL,
+    odds boolean NULL,
+    details jsonb NOT NULL DEFAULT '{}'::jsonb,
+    errors jsonb NOT NULL DEFAULT '[]'::jsonb
+);
+
+ALTER TABLE api_usage ENABLE ROW LEVEL SECURITY;
+ALTER TABLE api_state ENABLE ROW LEVEL SECURITY;
+ALTER TABLE api_cache ENABLE ROW LEVEL SECURITY;
+ALTER TABLE api_capabilities ENABLE ROW LEVEL SECURITY;
+
+-- No policies are created on purpose: only the service-role key used by the
+-- web server can read or write these tables.
+REVOKE ALL ON api_usage FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON api_state FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON api_cache FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON api_capabilities FROM PUBLIC, anon, authenticated;
+
+-- Atomically reserve one request for a feature. The advisory lock serialises
+-- concurrent serverless instances so the hard daily cap cannot be overrun.
+CREATE OR REPLACE FUNCTION api_football_claim_request(
+    p_day date,
+    p_feature text,
+    p_endpoint text,
+    p_daily_cap integer,
+    p_feature_cap integer
+)
+RETURNS TABLE (allowed boolean, total_used integer, feature_used integer)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_total integer;
+    v_feature integer;
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtext('api_football_usage'));
+
+    SELECT COALESCE(SUM(count), 0) INTO v_total
+    FROM api_usage
+    WHERE day = p_day;
+
+    SELECT COALESCE(SUM(count), 0) INTO v_feature
+    FROM api_usage
+    WHERE day = p_day AND feature = p_feature;
+
+    IF v_total >= p_daily_cap OR v_feature >= p_feature_cap THEN
+        RETURN QUERY SELECT false, v_total, v_feature;
+        RETURN;
+    END IF;
+
+    INSERT INTO api_usage (day, feature, endpoint, status, count, updated_at)
+    VALUES (p_day, p_feature, p_endpoint, 'attempt', 1, now())
+    ON CONFLICT (day, feature, endpoint, status)
+    DO UPDATE SET count = api_usage.count + 1, updated_at = now();
+
+    v_total := v_total + 1;
+    v_feature := v_feature + 1;
+    RETURN QUERY SELECT true, v_total, v_feature;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION api_football_claim_request(date, text, text, integer, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION api_football_claim_request(date, text, text, integer, integer) TO service_role;
+
+-- Seed the singleton state row so the admin card can toggle it immediately.
+INSERT INTO api_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+INSERT INTO api_capabilities (id) VALUES ('latest') ON CONFLICT (id) DO NOTHING;

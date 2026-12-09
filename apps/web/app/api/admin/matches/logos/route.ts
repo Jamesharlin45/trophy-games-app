@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { backfillMissingLogos } from '@/lib/db/logos';
 import { requireAdmin } from '@/lib/admin-auth';
+import { getApiFootballBlockMessage } from '@/lib/api-football-hub';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -14,6 +15,17 @@ export async function POST(req: Request) {
     if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
+
+    const block = await getApiFootballBlockMessage(db);
+    if (block) {
+        return NextResponse.json({
+            ok: true,
+            skipped: true,
+            reason: block.reason,
+            message: block.message,
+            updated: 0,
+        });
+    }
 
     let body: Record<string, unknown> = {};
     try {

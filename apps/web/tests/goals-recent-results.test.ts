@@ -229,7 +229,7 @@ describe('loadTeamRecentResults', () => {
         expect(cache[0].expires_at).toBe('2026-12-09T00:00:00.000Z');
     });
 
-    it('retries with last=30 and reports completeness when fewer than five qualify', async () => {
+    it('makes one attempt and reports completeness when fewer than five qualify', async () => {
         const db = createFakeDb();
         const queries: string[] = [];
         const onlyTwo = homeFixtures(100, 2);
@@ -247,13 +247,14 @@ describe('loadTeamRecentResults', () => {
             },
         );
 
-        expect(queries.length).toBeGreaterThan(1);
+        expect(queries).toHaveLength(1);
         expect(queries[0]).toContain('last=15');
-        expect(queries[1]).toContain('last=30');
+        expect(queries.some((query) => query.includes('last=30'))).toBe(false);
         expect(result.found).toBe(2);
         expect(result.complete).toBe(false);
         expect(result.requested).toBe(5);
         expect(result.source).toBe('api');
+        expect(result.apiRequests).toBe(1);
     });
 
     it('stops before the API budget guard is crossed', async () => {
@@ -280,7 +281,41 @@ describe('loadTeamRecentResults', () => {
         expect(db.rows('team_recent_results')).toHaveLength(0);
     });
 
-    it('falls back to season fixtures when the plan blocks the last parameter', async () => {
+    it('stops after one refusal and records that the next run must use a season query', async () => {
+        const db = createFakeDb({
+            api_capabilities: [{ id: 'latest', last_parameter: true }],
+        });
+        const queries: string[] = [];
+
+        const result = await loadTeamRecentResults(
+            db.client,
+            { teamId: 100, venue: 'home', referenceDate: REFERENCE },
+            {
+                fetchPage: async (query) => {
+                    queries.push(query);
+                    throw new ApiFootballError(
+                        'Your plan does not allow the last parameter',
+                        'PLAN_LIMIT',
+                    );
+                },
+                remaining: () => 50,
+                now: () => NOW,
+            },
+        );
+
+        expect(queries).toHaveLength(1);
+        expect(queries[0]).toContain('last=15');
+        expect(queries.some((query) => query.includes('season='))).toBe(false);
+        expect(queries.some((query) => query.includes('last=30'))).toBe(false);
+        expect(result.planFallback).toBeDefined();
+        expect(result.planFallback).toContain('last');
+        expect(result.refused).toBe(true);
+        expect(result.apiRequests).toBe(1);
+        expect(result.source).toBe('api');
+        expect((db.rows('api_capabilities')[0] as { last_parameter?: boolean }).last_parameter).toBe(false);
+    });
+
+    it('uses a season query immediately when the probe has already blocked last', async () => {
         const db = createFakeDb();
         const queries: string[] = [];
 
@@ -290,26 +325,18 @@ describe('loadTeamRecentResults', () => {
             {
                 fetchPage: async (query) => {
                     queries.push(query);
-                    if (query.includes('last=')) {
-                        throw new ApiFootballError(
-                            'Your plan does not allow the last parameter',
-                            'PLAN_LIMIT',
-                        );
-                    }
                     return page(homeFixtures(100));
                 },
+                lastParameterAllowed: async () => false,
                 remaining: () => 50,
                 now: () => NOW,
             },
         );
 
-        expect(queries).toHaveLength(2);
-        expect(queries[0]).toContain('last=15');
-        expect(queries[1]).toContain('season=');
-        expect(queries.some((query) => query.includes('last=30'))).toBe(false);
-        expect(result.planFallback).toBeDefined();
-        expect(result.planFallback).toContain('last');
-        expect(result.apiRequests).toBe(2);
+        expect(queries).toHaveLength(1);
+        expect(queries[0]).toContain('season=');
+        expect(queries[0]).not.toContain('last=');
+        expect(result.apiRequests).toBe(1);
         expect(result.complete).toBe(true);
     });
 

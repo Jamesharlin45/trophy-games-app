@@ -30,6 +30,10 @@ const TIMESTAMPTZ_COLUMNS: Record<string, ReadonlySet<string>> = {
     sync_state: new Set(['last_synced_at', 'results_synced_at']),
     team_recent_results: new Set(['fetched_at', 'expires_at']),
     goal_predictions: new Set(['created_at', 'published_at']),
+    api_usage: new Set(['updated_at']),
+    api_state: new Set(['paused_until', 'updated_at']),
+    api_cache: new Set(['fetched_at', 'expires_at']),
+    api_capabilities: new Set(['probed_at']),
 };
 
 /** PostgREST returns SQL defaults for omitted nullable columns. Without these
@@ -240,6 +244,7 @@ class FakeQuery implements PromiseLike<Result> {
         private readonly failure: FailureDetail | null,
         private readonly onResult?: (result: Result) => void,
         private readonly foreignKeys: readonly ForeignKey[] = [],
+        private readonly onConflict: readonly string[] = [],
     ) {}
 
     private addFilter(column: string, op: string, value: unknown, negate = false): this {
@@ -318,7 +323,10 @@ class FakeQuery implements PromiseLike<Result> {
             }
             if (value.id === undefined) value.id = crypto.randomUUID();
             if (this.mode === 'upsert') {
-                const existing = rows.find((row) => row.id === value.id);
+                const conflictColumns = this.onConflict.length > 0 ? this.onConflict : ['id'];
+                const existing = rows.find((row) =>
+                    conflictColumns.every((column) => row[column] === value[column]),
+                );
                 if (existing) Object.assign(existing, value);
                 else rows.push(value);
                 result = { data: [existing ?? value], error: null };
@@ -403,11 +411,22 @@ export function createFakeDb(initial: Tables = {}, options: FakeDbOptions = {}):
         mode: QueryCall['mode'],
         values: Row | null,
         onResult?: (result: Result) => void,
+        onConflict?: readonly string[],
     ): FakeQuery {
         const call: QueryCall = { table, mode, filters: [] };
         calls.push(call);
         const failure = failures.get(`${table}.${mode}`) ?? null;
-        return new FakeQuery(table, store, mode, call, values, failure, onResult, options.foreignKeys ?? []);
+        return new FakeQuery(
+            table,
+            store,
+            mode,
+            call,
+            values,
+            failure,
+            onResult,
+            options.foreignKeys ?? [],
+            onConflict ?? [],
+        );
     }
 
     const client = {
@@ -418,9 +437,12 @@ export function createFakeDb(initial: Tables = {}, options: FakeDbOptions = {}):
                 return query(table, 'insert', rows[0] ?? {});
             },
             update: (values: Row) => query(table, 'update', values),
-            upsert: (values: Row | Row[], _options?: unknown) => {
+            upsert: (values: Row | Row[], options?: { onConflict?: string }) => {
                 const rows = Array.isArray(values) ? values : [values];
-                return query(table, 'upsert', rows[0] ?? {});
+                const onConflict = typeof options?.onConflict === 'string' && options.onConflict !== ''
+                    ? options.onConflict.split(',').map((column) => column.trim())
+                    : undefined;
+                return query(table, 'upsert', rows[0] ?? {}, undefined, onConflict);
             },
             delete: () => query(table, 'delete', null),
         }),

@@ -20,6 +20,9 @@ export interface TeamRecentMatch {
     goalsAgainst: number;
     result: 'W' | 'D' | 'L';
     score: string;
+    /** True when the row was estimated from form + goal averages rather than
+     * an exact fixture sequence. */
+    estimated?: boolean;
 }
 
 /** Result of loading a team's recent venue results (API + 24h cache). */
@@ -32,14 +35,18 @@ export interface TeamRecentResults {
     complete: boolean;
     found: number;
     requested: number;
-    source: 'cache' | 'api' | 'none';
+    source: 'cache' | 'api' | 'predictions' | 'none';
     apiRequests: number;
+    /** Fields the prediction payload did not report (cheap source only). */
+    missingFields?: string[];
     /** Set when the `last` parameter was blocked and a fallback was used. */
     planFallback?: string;
     /** Set when the API could not supply the sequence. */
     error?: string;
     /** Set when the budget guard stopped the request. */
     budgetStopped?: string;
+    /** True when the provider/gateway refused the attempt; stop the run. */
+    refused?: boolean;
 }
 
 export interface ScoreProbability {
@@ -159,11 +166,19 @@ export interface GoalPredictionCard {
     fixture: GoalFixture;
     prediction: GoalPrediction | null;
     error?: string;
+    /** Which sequence source produced the card. */
+    sequenceSource?: 'predictions' | 'exact';
+    /** Prediction fields that were unavailable (shown in the admin card). */
+    missingFields?: string[];
 }
 
 export interface GoalsRunResult {
     cards: GoalPredictionCard[];
     apiRequestsUsed: number;
+    /** Upper bound of API requests this run could spend. */
+    requestEstimate: number;
+    /** Cheap /predictions source (1/match) vs exact team fixtures (2/match). */
+    sequenceSource: 'predictions' | 'exact';
     remaining: number | null;
     budgetStopped: string | null;
     errors: string[];

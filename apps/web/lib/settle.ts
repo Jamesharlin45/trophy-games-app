@@ -143,7 +143,7 @@ export async function settleMatches(
     const ids = [...idToRow.keys()];
     for (const batch of chunk(ids, MAX_IDS_PER_REQUEST)) {
         try {
-            const results = await fetchFixtureResults(batch);
+            const results = await fetchFixtureResults(batch, 'settlement');
             for (const fixture of results) fixtures.set(fixture.id, fixture);
         } catch (fetchError) {
             errors.push(

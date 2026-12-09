@@ -9,10 +9,15 @@
  *
  * Never logs keys. No odds are invented.
  */
-import { ApiFootballError, getApiFootballKey, readApiFootballResponse, getRateLimitRemaining } from './api-football';
+import { getRateLimitRemaining } from './api-football';
+import {
+  API_CACHE_TTL,
+  hubGet,
+  type ApiFootballFeature,
+} from './api-football-hub';
 import { PICK_MARKETS, type PickMarket } from './pick-market';
+import type { ApiFootballEnvelope } from './api-football-parse';
 
-const BASE_URL = 'https://v3.football.api-sports.io';
 const ODDS_TTL_MS = 3 * 60 * 60 * 1000;
 const BETS_TTL_MS = 24 * 60 * 60 * 1000;
 export const ODDS_BUDGET_FLOOR = 15;
@@ -70,33 +75,35 @@ export interface OddsBookmaker {
   bets: Array<{ id: number; name: string; values: OddsBetValue[] }>;
 }
 
-interface RawOddsResponse {
-  response?: Array<{
-    bookmakers?: Array<{
+interface RawOddsEntry {
+  bookmakers?: Array<{
+    id?: number;
+    name?: string;
+    bets?: Array<{
       id?: number;
       name?: string;
-      bets?: Array<{
-        id?: number;
-        name?: string;
-        values?: Array<{ value?: string; odd?: string | number; handicap?: string | null }>;
-      }>;
+      values?: Array<{ value?: string; odd?: string | number; handicap?: string | null }>;
     }>;
   }>;
 }
 
-async function fetchBookmakersForFixture(fixtureId: number): Promise<OddsBookmaker[] | null> {
+async function fetchBookmakersForFixture(
+  fixtureId: number,
+  feature: ApiFootballFeature = 'analysis',
+): Promise<OddsBookmaker[] | null> {
   if (!budgetAllowsRequest()) return null;
-  const key = getApiFootballKey();
-  let res: Response;
+  let body: ApiFootballEnvelope<RawOddsEntry>;
   try {
-    res = await fetch(`${BASE_URL}/odds?fixture=${fixtureId}`, { headers: { 'x-apisports-key': key } });
-  } catch {
-    return null;
-  }
-  let body: RawOddsResponse;
-  try {
-    // readApiFootballResponse also updates rate-limit memory
-    body = await readApiFootballResponse(res, `odds fixture ${fixtureId}`) as RawOddsResponse;
+    const result = await hubGet<RawOddsEntry>({
+      feature,
+      endpoint: 'odds',
+      query: { fixture: fixtureId },
+      cache: {
+        key: `odds:fixture:${fixtureId}`,
+        ttlMs: API_CACHE_TTL.odds,
+      },
+    });
+    body = result.body;
   } catch {
     return null;
   }
@@ -347,13 +354,16 @@ export async function getOddsForPick(
 
 /** Fetch bookmakers once per fixture (3h cache) so every candidate of a match
  * can be priced without extra API requests. */
-export async function getFixtureBookmakers(fixtureId: number): Promise<OddsBookmaker[] | null> {
+export async function getFixtureBookmakers(
+  fixtureId: number,
+  feature: ApiFootballFeature = 'analysis',
+): Promise<OddsBookmaker[] | null> {
   const key = fixtureId;
   const cached = fullOddsCache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.bookmakers;
   if (inflightFull.has(key)) return inflightFull.get(key) ?? null;
   const p = (async () => {
-    const bookmakers = await fetchBookmakersForFixture(fixtureId);
+    const bookmakers = await fetchBookmakersForFixture(fixtureId, feature);
     if (bookmakers) {
       fullOddsCache.set(key, { bookmakers, fetchedAt: new Date().toISOString(), expiresAt: Date.now() + ODDS_TTL_MS });
     }

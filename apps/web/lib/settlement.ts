@@ -685,7 +685,7 @@ async function settlePendingMatchesInternal(args: AutoSettleOptions): Promise<Au
             break;
         }
         try {
-            const fixtures = await fetchFixtureResults(batch);
+            const fixtures = await fetchFixtureResults(batch, 'settlement');
             result.apiRequestsUsed += 1;
             for (const fixture of fixtures) fixturesById.set(fixture.id, fixture);
         } catch (err) {

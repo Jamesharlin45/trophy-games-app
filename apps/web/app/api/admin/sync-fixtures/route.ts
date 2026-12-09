@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { readLastSyncedAt, syncFixtures, type FixturesSyncSummary } from '@/lib/sync-fixtures';
 import { requireAdmin } from '@/lib/admin-auth';
+import { getApiFootballBlockMessage } from '@/lib/api-football-hub';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -12,6 +13,16 @@ export const maxDuration = 30;
 export async function GET(request: Request) {
     const denied = await requireAdmin(request);
     if (denied) return denied;
+    const db = createDb();
+    const block = await getApiFootballBlockMessage(db);
+    if (block) {
+        return NextResponse.json({
+            ok: true,
+            skipped: true,
+            reason: block.reason,
+            message: block.message,
+        });
+    }
     try {
         const summary = await syncFixtures();
         const lastSyncedAt = await readLastSyncedAt();
@@ -35,6 +46,15 @@ export async function POST(req: Request) {
     if (denied) return denied;
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
+    const block = await getApiFootballBlockMessage(db);
+    if (block) {
+        return NextResponse.json({
+            ok: true,
+            skipped: true,
+            reason: block.reason,
+            message: block.message,
+        });
+    }
 
     try {
         const body = (await req.json()) as { date?: string };

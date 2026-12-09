@@ -962,7 +962,7 @@ export async function analyseMatch(
     // skipped and the injected feed is used as-is.
     if (!injected && Number.isFinite(fixtureId) && fixtureId > 0 && budgetAllowsRequest()) {
         try {
-            bookmakers = await getFixtureBookmakers(fixtureId);
+            bookmakers = await getFixtureBookmakers(fixtureId, 'analysis');
         } catch {
             // odds not available - proceed without
         }
@@ -1037,7 +1037,7 @@ export async function analyseMatch(
     if (enriched.length === 0) {
         if (!injected && !bookmakers && Number.isFinite(fixtureId) && fixtureId > 0 && budgetAllowsRequest()) {
             try {
-                bookmakers = await getFixtureBookmakers(fixtureId);
+                bookmakers = await getFixtureBookmakers(fixtureId, 'analysis');
             } catch {
                 bookmakers = null;
             }

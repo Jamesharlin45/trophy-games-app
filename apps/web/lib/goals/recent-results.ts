@@ -4,31 +4,36 @@
  * The requested source is each team's last five FINISHED matches at the
  * relevant venue (home team: home games, away team: away games), across all
  * competitions by default. API-Football cannot filter by venue in one call,
- * so `/fixtures?team=<id>&last=15&status=FT-AET-PEN` is fetched and the venue
- * is filtered in code with `teams.home.id` / `teams.away.id`.
+ * so one `/fixtures?team=<id>&...` request is fetched and the venue is filtered
+ * in code with `teams.home.id` / `teams.away.id`.
+ *
+ * Exactly ONE attempt is made per team per run. The attempt is chosen from the
+ * capability probe: `last=N` when the plan allows it, otherwise the current or
+ * previous season. There is no last=15 → last=30 → season cascade; a refusal
+ * stops immediately so a single run can never blow the daily budget.
  *
  * Only regular-time scores (`score.fulltime`) are used. Extra time and
  * penalties are deliberately ignored: `fixture.goals` is never read here.
  *
- * Every API call is budget-guarded (stop below 15 requests remaining) and the
- * normalised sequence is cached for 24 hours in `team_recent_results`.
+ * The normalised sequence is cached for 24 hours in `team_recent_results` and
+ * the gateway also caches the raw response in `api_cache`.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { ApiFootballError, getRateLimitRemaining } from '../api-football';
 import {
-    ApiFootballError,
-    getApiFootballKey,
-    getRateLimitRemaining,
-    readApiFootballResponse,
-} from '../api-football';
+    API_CACHE_TTL,
+    BudgetExhausted,
+    getApiFootballCapabilities,
+    hubGet,
+    type ApiFootballFeature,
+} from '../api-football-hub';
 import { nowIso } from '../db/dates';
 import {
     MIN_API_REQUESTS_REMAINING,
     REQUESTED_RECENT_MATCHES,
 } from './constants';
 import type { TeamRecentMatch, TeamRecentResults, GoalVenue } from './types';
-
-const BASE_URL = 'https://v3.football.api-sports.io';
 
 export {
     MIN_API_REQUESTS_REMAINING,
@@ -37,8 +42,9 @@ export {
     MAX_REQUESTS_PER_MATCH_ESTIMATE,
 } from './constants';
 /** Cache lifetime for a team sequence. */
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CACHE_TTL_MS = API_CACHE_TTL.teamRecentResults;
 const FINISHED_STATUSES = new Set(['FT', 'AET', 'PEN']);
+const GOALS_FEATURE: ApiFootballFeature = 'goals';
 
 export interface RawTeamFixture {
     fixture: {
@@ -68,6 +74,8 @@ export interface RecentResultsDeps {
     remaining?: () => number | null;
     /** Current time as an ISO string. */
     now?: () => string;
+    /** Capability probe override for tests. */
+    lastParameterAllowed?: () => Promise<boolean | null>;
 }
 
 let lastObservedRemaining: number | null = null;
@@ -80,22 +88,26 @@ function parseRemaining(value: string | null): number | null {
     return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
+function queryParams(query: string): Record<string, string> {
+    const params: Record<string, string> = {};
+    for (const [key, value] of new URLSearchParams(query)) params[key] = value;
+    return params;
+}
+
 async function defaultFetchPage(query: string): Promise<TeamFixturePage> {
-    const key = getApiFootballKey();
-    let res: Response;
-    try {
-        res = await fetch(`${BASE_URL}/fixtures?${query}`, {
-            headers: { 'x-apisports-key': key },
-        });
-    } catch (error) {
-        const reason = error instanceof Error ? error.message : 'network error';
-        throw new ApiFootballError(`Failed to reach API-Football: ${reason}`, 'API_FAILURE');
-    }
-    const remaining = parseRemaining(res.headers.get('x-ratelimit-requests-remaining'));
+    const result = await hubGet<RawTeamFixture>({
+        feature: GOALS_FEATURE,
+        endpoint: 'fixtures',
+        query: queryParams(query),
+        cache: {
+            key: `fixtures:team:${query}`,
+            ttlMs: CACHE_TTL_MS,
+        },
+    });
+    const remaining = result.remaining;
     if (remaining !== null) lastObservedRemaining = remaining;
-    const body = await readApiFootballResponse<RawTeamFixture>(res, 'recent team fixtures');
     return {
-        response: Array.isArray(body.response) ? body.response : [],
+        response: Array.isArray(result.body.response) ? result.body.response : [],
         remaining,
     };
 }
@@ -117,16 +129,12 @@ function budgetStop(remaining: number | null): string | null {
     return null;
 }
 
-function isPlanLimit(error: unknown): error is ApiFootballError {
-    return error instanceof ApiFootballError && error.code === 'PLAN_LIMIT';
-}
-
 function planMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
-function lastParameterBlocked(error: unknown): boolean {
-    return isPlanLimit(error) && /(^|\W)last(\W|$)/i.test(error.message);
+function isPlanLimit(error: unknown): error is ApiFootballError {
+    return error instanceof ApiFootballError && error.code === 'PLAN_LIMIT';
 }
 
 /** Season start year for a date (July–June European season). */
@@ -196,49 +204,39 @@ export function normalizeTeamFixtures(
     return matches.slice(-REQUESTED_RECENT_MATCHES);
 }
 
-interface Attempt {
-    kind: 'last15' | 'last30' | 'season' | 'previous-season' | 'range';
+interface SingleAttempt {
+    kind: 'last' | 'season';
     query: string;
     label: string;
 }
 
-function buildAttempts(input: {
+/**
+ * Choose the single best query from the probe result. `last` is preferred
+ * (it is the cheapest way to get recent venue fixtures); when the probe says
+ * the plan blocks it, the season query is used instead. No fallback is tried
+ * after a refusal in the same run.
+ */
+function chooseAttempt(input: {
     teamId: number;
     leagueId?: number | null;
     referenceDate: string;
-}): Attempt[] {
+    lastAllowed: boolean | null;
+}): SingleAttempt {
     const league = input.leagueId ? `&league=${input.leagueId}` : '';
     const status = '&status=FT-AET-PEN';
     const season = seasonForDate(input.referenceDate);
-    const today = dateOnly(input.referenceDate);
-    const rangeStart = `${season - 1}-07-01`;
-    return [
-        {
-            kind: 'last15',
-            query: `team=${input.teamId}&last=15${status}${league}`,
-            label: 'last 15 fixtures',
-        },
-        {
-            kind: 'last30',
-            query: `team=${input.teamId}&last=30${status}${league}`,
-            label: 'last 30 fixtures',
-        },
-        {
+    if (input.lastAllowed === false) {
+        return {
             kind: 'season',
             query: `team=${input.teamId}&season=${season}${status}${league}`,
             label: `${season}/${String(season + 1).slice(-2)} season`,
-        },
-        {
-            kind: 'previous-season',
-            query: `team=${input.teamId}&season=${season - 1}${status}${league}`,
-            label: `${season - 1}/${String(season).slice(-2)} season`,
-        },
-        {
-            kind: 'range',
-            query: `team=${input.teamId}&from=${rangeStart}&to=${today}${status}${league}`,
-            label: 'date range',
-        },
-    ];
+        };
+    }
+    return {
+        kind: 'last',
+        query: `team=${input.teamId}&last=15${status}${league}`,
+        label: 'last 15 fixtures',
+    };
 }
 
 function isTeamRecentMatch(value: unknown): value is TeamRecentMatch {
@@ -339,23 +337,36 @@ async function writeCache(
     }
 }
 
+async function probeLastParameter(db: SupabaseClient): Promise<boolean | null> {
+    try {
+        const capabilities = await getApiFootballCapabilities(db);
+        return capabilities.lastParameter;
+    } catch {
+        return null;
+    }
+}
+
+async function noteLastParameterBlocked(db: SupabaseClient): Promise<void> {
+    try {
+        await db.from('api_capabilities').update({ last_parameter: false }).eq('id', 'latest');
+    } catch {
+        // Diagnostic only.
+    }
+}
+
 export interface LoadRecentResultsInput {
     teamId: number;
     venue: GoalVenue;
-    /** Match kickoff date used for the season fallback. */
+    /** Match kickoff date used for the season query. */
     referenceDate: string;
     /** Restrict the sequence to one competition when the admin asks for it. */
     leagueId?: number | null;
 }
 
 /**
- * Load (or reuse from the 24h cache) a team's recent venue results.
- *
- * Attempt order: `last=15`, `last=30`, current season, previous season, then a
- * two-season date range. If API-Football reports that `last` is not available
- * on the plan, those attempts are skipped and the season/date-range fallback
- * is used directly. The function never throws for API/plan failures: the
- * caller receives an empty/incomplete sequence plus an error message.
+ * Load (or reuse from the 24h cache) a team's recent venue results with ONE
+ * API attempt. On a plan refusal the attempt stops immediately and the result
+ * carries the exact error; the next run uses the probe's season query.
  */
 export async function loadTeamRecentResults(
     db: SupabaseClient,
@@ -382,65 +393,75 @@ export async function loadTeamRecentResults(
         };
     }
 
-    let requests = 0;
-    let best: TeamRecentMatch[] = [];
-    let planFallback: string | undefined;
-    let error: string | undefined;
-    let budgetStopped: string | undefined;
-    let skipLast = false;
-
-    for (const attempt of buildAttempts({
+    const lastAllowed = deps.lastParameterAllowed
+        ? await deps.lastParameterAllowed()
+        : await probeLastParameter(db);
+    const attempt = chooseAttempt({
         teamId: input.teamId,
         leagueId: input.leagueId,
         referenceDate: dateOnly(input.referenceDate),
-    })) {
-        if (skipLast && (attempt.kind === 'last15' || attempt.kind === 'last30')) continue;
+        lastAllowed,
+    });
 
-        const remainingBefore = currentRemaining(deps);
-        const blocked = budgetStop(remainingBefore);
-        if (blocked) {
-            budgetStopped = blocked;
-            break;
-        }
+    const blocked = budgetStop(currentRemaining(deps));
+    if (blocked) {
+        return {
+            teamId: input.teamId,
+            venue: input.venue,
+            scope,
+            matches: [],
+            complete: false,
+            found: 0,
+            requested: REQUESTED_RECENT_MATCHES,
+            source: 'none',
+            apiRequests: 0,
+            budgetStopped: blocked,
+            refused: true,
+        };
+    }
 
-        let page: TeamFixturePage;
-        try {
-            // Count the attempt, not just the successes: a failed request still
-            // consumes the API plan's daily allowance.
-            requests += 1;
-            page = await fetchPage(attempt.query);
-            if (page.remaining !== null) lastObservedRemaining = page.remaining;
-        } catch (failure) {
-            if (lastParameterBlocked(failure)) {
-                skipLast = true;
-                planFallback = `API plan blocked the "last" parameter; used ${attempt.kind.includes('season') ? 'season' : 'season/date-range'} fixtures instead.`;
-                continue;
-            }
-            if (isPlanLimit(failure)) {
-                planFallback = `API plan blocked ${attempt.label}; trying the next fallback. ${planMessage(failure)}`;
-                continue;
-            }
-            error = planMessage(failure);
-            break;
-        }
+    let matches: TeamRecentMatch[] = [];
+    let planFallback: string | undefined;
+    let error: string | undefined;
+    let budgetStopped: string | undefined;
+    let refused = false;
+    let requests = 0;
 
-        const normalized = normalizeTeamFixtures(
+    try {
+        // Count the attempt, not just the success: a failed request still
+        // consumes the API plan's daily allowance.
+        requests = 1;
+        const page = await fetchPage(attempt.query);
+        if (page.remaining !== null) lastObservedRemaining = page.remaining;
+        matches = normalizeTeamFixtures(
             page.response,
             input.teamId,
             input.venue,
             input.leagueId ?? null,
         );
-        if (normalized.length > best.length) best = normalized;
-        if (best.length >= REQUESTED_RECENT_MATCHES) break;
+    } catch (failure) {
+        refused = true;
+        if (failure instanceof BudgetExhausted) {
+            budgetStopped = failure.message;
+        } else if (isPlanLimit(failure)) {
+            if (attempt.kind === 'last') {
+                await noteLastParameterBlocked(db);
+                planFallback = `API plan blocked the "last" parameter; the next run will use a season query instead. ${planMessage(failure)}`;
+            } else {
+                planFallback = `API plan blocked ${attempt.label}. ${planMessage(failure)}`;
+            }
+        } else {
+            error = planMessage(failure);
+        }
     }
 
-    const complete = best.length >= REQUESTED_RECENT_MATCHES;
-    if (requests > 0) {
+    const complete = matches.length >= REQUESTED_RECENT_MATCHES;
+    if (requests > 0 && (matches.length > 0 || error === undefined)) {
         await writeCache(db, {
             teamId: input.teamId,
             venue: input.venue,
             scope,
-            matches: best,
+            matches,
             complete,
             now: nowValue,
         });
@@ -450,15 +471,16 @@ export async function loadTeamRecentResults(
         teamId: input.teamId,
         venue: input.venue,
         scope,
-        matches: best,
+        matches,
         complete,
-        found: best.length,
+        found: matches.length,
         requested: REQUESTED_RECENT_MATCHES,
         source: requests > 0 ? 'api' : 'none',
         apiRequests: requests,
         ...(planFallback ? { planFallback } : {}),
         ...(error ? { error } : {}),
         ...(budgetStopped ? { budgetStopped } : {}),
+        ...(refused ? { refused: true } : {}),
     };
 }
 
@@ -478,25 +500,17 @@ interface RawStatusResponse {
     requests?: { current?: number; limit_day?: number };
 }
 
-/**
- * Read `/status` (plan + request allowance). This is the only endpoint used
- * by the "Test API access" button; it never exposes the key.
- */
+/** Read `/status` (plan + request allowance) through the gateway. The key is
+ * never exposed, and the result is cached for a few minutes. */
 export async function fetchApiAccessStatus(): Promise<ApiAccessStatus> {
-    const key = getApiFootballKey();
-    let res: Response;
-    try {
-        res = await fetch(`${BASE_URL}/status`, {
-            headers: { 'x-apisports-key': key },
-        });
-    } catch (error) {
-        const reason = error instanceof Error ? error.message : 'network error';
-        throw new ApiFootballError(`Failed to reach API-Football: ${reason}`, 'API_FAILURE');
-    }
-    const remaining = parseRemaining(res.headers.get('x-ratelimit-requests-remaining'));
+    const result = await hubGet<RawStatusResponse>({
+        feature: 'other',
+        endpoint: 'status',
+        cache: { key: 'status:latest', ttlMs: API_CACHE_TTL.status },
+    });
+    const remaining = result.remaining;
     if (remaining !== null) lastObservedRemaining = remaining;
-    const body = await readApiFootballResponse<RawStatusResponse>(res, 'status');
-    const status = body.response?.[0] ?? {};
+    const status = result.body.response?.[0] ?? {};
     const plan = typeof status.subscription?.plan === 'string' ? status.subscription.plan : null;
     const active = typeof status.subscription?.active === 'boolean' ? status.subscription.active : null;
     const requestsToday = typeof status.requests?.current === 'number' ? status.requests.current : null;
@@ -506,8 +520,8 @@ export async function fetchApiAccessStatus(): Promise<ApiAccessStatus> {
     if (requestsToday !== null && dailyLimit !== null) {
         notes.push(`${requestsToday} of ${dailyLimit} requests used today.`);
     }
-    notes.push('Assumed limits: free plans only accept yesterday/today/tomorrow fixture dates and may block the "last" parameter. The predictor falls back to season/date-range fixtures automatically.');
-    notes.push(`The predictor stops issuing requests below ${MIN_API_REQUESTS_REMAINING} remaining.`);
+    notes.push('Daily shares: settlement 30%, published-tip data 30%, analysis 25%, Goals Predictor 10%, other 5%.');
+    notes.push(`The predictor makes at most one team-fixture attempt per team and stops below ${MIN_API_REQUESTS_REMAINING} remaining.`);
     return {
         plan,
         active,

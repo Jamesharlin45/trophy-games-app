@@ -20,7 +20,7 @@ import {
     Wand2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { MAX_MATCHES_PER_RUN, REQUESTS_PER_MATCH_ESTIMATE, MAX_REQUESTS_PER_MATCH_ESTIMATE } from '@/lib/goals/constants';
+import { MAX_MATCHES_PER_RUN, REQUESTS_PER_MATCH_ESTIMATE, EXACT_REQUESTS_PER_MATCH_ESTIMATE } from '@/lib/goals/constants';
 import type {
     GoalFixture,
     GoalHeadline,
@@ -142,6 +142,7 @@ export default function GoalsPredictorPage() {
     const [leagueFilter, setLeagueFilter] = useState('all');
     const [useAi, setUseAi] = useState(true);
     const [sameLeagueOnly, setSameLeagueOnly] = useState(false);
+    const [exactSequences, setExactSequences] = useState(false);
     const [loadingFixtures, setLoadingFixtures] = useState(false);
     const [running, setRunning] = useState(false);
     const [savingId, setSavingId] = useState<string | null>(null);
@@ -215,8 +216,9 @@ export default function GoalsPredictorPage() {
         });
     }, [fixtures, search, leagueFilter]);
 
-    const estimatedRequests = selected.size * REQUESTS_PER_MATCH_ESTIMATE;
-    const worstCaseRequests = selected.size * MAX_REQUESTS_PER_MATCH_ESTIMATE;
+    const estimatedRequests = selected.size * (exactSequences
+        ? EXACT_REQUESTS_PER_MATCH_ESTIMATE
+        : REQUESTS_PER_MATCH_ESTIMATE);
 
     const toggleSelected = useCallback((id: string) => {
         setSelected((previous) => {
@@ -249,6 +251,7 @@ export default function GoalsPredictorPage() {
                     matchIds: ids,
                     useAi,
                     sameLeagueOnly,
+                    exactSequences,
                 }),
             });
             const data = (await res.json()) as GoalsRunResult & { error?: string };
@@ -272,7 +275,7 @@ export default function GoalsPredictorPage() {
             toast.error(error instanceof Error ? error.message : 'Failed to run the goals model');
         }
         setRunning(false);
-    }, [date, useAi, sameLeagueOnly]);
+    }, [date, useAi, sameLeagueOnly, exactSequences]);
 
     const runSelected = useCallback(() => {
         void runIds([...selected]);
@@ -480,10 +483,18 @@ export default function GoalsPredictorPage() {
                         <input type="checkbox" checked={sameLeagueOnly} onChange={(event) => setSameLeagueOnly(event.target.checked)} className="h-4 w-4 rounded" />
                         Same league only
                     </label>
+                    <label className="inline-flex items-center gap-2" title="Two team-fixtures requests per match instead of one predictions request.">
+                        <input type="checkbox" checked={exactSequences} onChange={(event) => setExactSequences(event.target.checked)} className="h-4 w-4 rounded" />
+                        Fetch exact sequences (more requests)
+                    </label>
                     <span className="ml-auto inline-flex items-center gap-2">
                         <span className="font-semibold text-zinc-900 dark:text-zinc-100">Selected {selected.size} / {MAX_MATCHES_PER_RUN}</span>
                         <span className="text-zinc-500 dark:text-zinc-400">·</span>
-                        <span>{estimatedRequests} requests (up to {worstCaseRequests}), {access?.remaining ?? '?'} left today</span>
+                        <span>
+                            {exactSequences ? 'Exact' : 'Cheap'} estimate: {estimatedRequests} requests
+                            {exactSequences ? '' : ` (exact mode: up to ${selected.size * EXACT_REQUESTS_PER_MATCH_ESTIMATE})`}
+                            {' · '}{access?.remaining ?? '?'} requests left today
+                        </span>
                     </span>
                 </div>
 
@@ -605,6 +616,9 @@ export default function GoalsPredictorPage() {
                             </div>
                             {prediction && (
                                 <div className="flex flex-wrap items-center gap-2">
+                                    <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${card.sequenceSource === 'predictions' ? 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'}`}>
+                                        {card.sequenceSource === 'predictions' ? 'Estimated form (/predictions)' : 'Exact sequences'}
+                                    </span>
                                     <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${CONFIDENCE_CLS[prediction.picks.correctScore.confidence] ?? ''}`}>
                                         Model {prediction.model.home.found}/5 home · {prediction.model.away.found}/5 away
                                     </span>
@@ -619,6 +633,20 @@ export default function GoalsPredictorPage() {
                             <div className="p-4 text-sm text-rose-600 dark:text-rose-400">{card.error}</div>
                         ) : prediction && isExpanded ? (
                             <div className="space-y-4 p-4">
+                                {card.sequenceSource === 'predictions' && (
+                                    <div className="flex items-start gap-2 rounded-xl bg-sky-50 p-3 text-xs text-sky-800 dark:bg-sky-950/20 dark:text-sky-300">
+                                        <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                                        <span>
+                                            Sequences were estimated from the /predictions last_5 form and season goal averages (one request per match). Enable &quot;Fetch exact sequences&quot; for real opponent/score data.
+                                        </span>
+                                    </div>
+                                )}
+                                {card.missingFields && card.missingFields.length > 0 && (
+                                    <div className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/20 dark:text-amber-300">
+                                        <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                                        <span>Missing from the prediction payload: {card.missingFields.join(', ')}.</span>
+                                    </div>
+                                )}
                                 {(prediction.model.home.found < 5 || prediction.model.away.found < 5) && (
                                     <div className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/20 dark:text-amber-300">
                                         <AlertTriangle size={14} className="mt-0.5 shrink-0" />

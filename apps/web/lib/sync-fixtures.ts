@@ -175,7 +175,7 @@ export async function syncFixtures(
 
     for (let offset = 0; offset < SYNC_DAYS; offset += 1) {
         const date = utcDate(offset);
-        const result = await fetchFixturesDetailed(date);
+        const result = await fetchFixturesDetailed(date, 'published-tips');
         remaining = result.rateLimitRemaining;
         const allFixtures = result.fixtures;
         fetched += allFixtures.length;

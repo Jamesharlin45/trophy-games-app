@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { ApiFootballError, fetchFixtures } from '@/lib/api-football';
 import { requireAdmin } from '@/lib/admin-auth';
+import { createDb } from '@/lib/db/client';
+import { getApiFootballBlockMessage } from '@/lib/api-football-hub';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,8 +43,19 @@ export async function GET(req: Request) {
         );
     }
 
+    const block = await getApiFootballBlockMessage(createDb());
+    if (block) {
+        return NextResponse.json({
+            ok: true,
+            skipped: true,
+            reason: block.reason,
+            message: block.message,
+            fixtures: [],
+        });
+    }
+
     try {
-        const fixtures = await fetchFixtures(date);
+        const fixtures = await fetchFixtures(date, 'published-tips');
         return NextResponse.json({ fixtures });
     } catch (error) {
         if (error instanceof ApiFootballError) {

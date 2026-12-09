@@ -1,23 +1,16 @@
 /**
- * Server-only helper for the API-Football (v3) predictions endpoint.
+ * API-Football predictions helper.
  *
- * Base URL: https://v3.football.api-sports.io
- * Header:   x-apisports-key (process.env.API_FOOTBALL_KEY, read server-side only)
- * Endpoint: GET /predictions?fixture=<fixtureId>
+ * All requests go through the central gateway (`lib/api-football-hub.ts`),
+ * which enforces the daily cap, feature share, suspension pause and the
+ * 12-hour `api_cache` entry for a fixture prediction.
  *
- * Like the fixtures endpoint, the API reports failures inside the JSON
- * "errors" field ([] = success) rather than via HTTP status codes, so that
- * field is always checked. The predictions object carries the graded
- * percentages (percent.home / draw / away), advice and the team form stats.
+ * The predictions object carries the graded percentages (percent.home /
+ * draw / away), advice, recent form and each team's season goal averages.
  */
 
-import {
-    ApiFootballError,
-    getApiFootballKey,
-    readApiFootballResponse,
-} from './api-football';
-
-const PREDICTIONS_URL = 'https://v3.football.api-sports.io/predictions';
+import { API_CACHE_TTL, BudgetExhausted, hubGet, type ApiFootballFeature } from './api-football-hub';
+import type { ApiFootballEnvelope } from './api-football-parse';
 
 /** Prediction percentages/advice/form extracted from the /predictions response. */
 export interface ApiFixturePrediction {
@@ -27,12 +20,19 @@ export interface ApiFixturePrediction {
     advice?: string;
     /** Recent form labels (e.g. "WLL") for the home/away team. */
     form?: { home?: string; away?: string };
+    /** Season league goal averages per team, used by the cheap Goals source. */
+    leagueGoals?: {
+        home?: { for?: number; against?: number };
+        away?: { for?: number; against?: number };
+    };
 }
 
 export interface ApiFixturePredictionResult {
     ok: boolean;
     prediction?: ApiFixturePrediction;
     error?: string;
+    /** True when the gateway refused the request (cap/pause/kill switch). */
+    budgetStopped?: boolean;
 }
 
 function parsePercent(value: unknown): number | undefined {
@@ -41,52 +41,61 @@ function parsePercent(value: unknown): number | undefined {
     return Number.isFinite(num) ? num : undefined;
 }
 
-interface RawPredictionResponse {
-    errors?: unknown;
-    response?: Array<{
-        predictions?: {
-            winner?: { name?: string };
-            advice?: string;
-            percent?: { home?: string; draw?: string; away?: string };
+function parseNumber(value: unknown): number | undefined {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value === 'string') {
+        const num = Number(value.trim());
+        return Number.isFinite(num) ? num : undefined;
+    }
+    return undefined;
+}
+
+interface RawTeamPrediction {
+    last_5?: { form?: string };
+    league?: {
+        goals?: {
+            for?: { total?: number; average?: number };
+            against?: { total?: number; average?: number };
         };
-        teams?: {
-            home?: { last_5?: { form?: string } };
-            away?: { last_5?: { form?: string } };
-        };
-    }>;
+    };
+}
+
+interface RawPredictionEntry {
+    predictions?: {
+        winner?: { name?: string };
+        advice?: string;
+        percent?: { home?: string; draw?: string; away?: string };
+    };
+    teams?: {
+        home?: RawTeamPrediction;
+        away?: RawTeamPrediction;
+    };
 }
 
 /** Fetch the API prediction for one fixture. Never throws: failures come
  * back as { ok: false, error } so runs can collect per-fixture errors. */
-export async function fetchFixturePrediction(fixtureId: number): Promise<ApiFixturePredictionResult> {
-    const key = process.env.API_FOOTBALL_KEY;
-    if (!key) return { ok: false, error: 'API_FOOTBALL_KEY is not configured' };
-
-    let res: Response;
+export async function fetchFixturePrediction(
+    fixtureId: number,
+    feature: ApiFootballFeature = 'analysis',
+): Promise<ApiFixturePredictionResult> {
+    let body: ApiFootballEnvelope<RawPredictionEntry>;
     try {
-        res = await fetch(`${PREDICTIONS_URL}?fixture=${fixtureId}`, {
-            headers: { 'x-apisports-key': key },
+        const result = await hubGet<RawPredictionEntry>({
+            feature,
+            endpoint: 'predictions',
+            query: { fixture: fixtureId },
+            cache: {
+                key: `predictions:fixture:${fixtureId}`,
+                ttlMs: API_CACHE_TTL.predictions,
+            },
         });
+        body = result.body;
     } catch (error) {
-        const reason = error instanceof Error ? error.message : 'network error';
-        return { ok: false, error: `Failed to reach API-Football: ${reason}` };
-    }
-    if (!res.ok) {
-        return { ok: false, error: `API-Football returned HTTP ${res.status} for fixture ${fixtureId}` };
-    }
-
-    let body: RawPredictionResponse;
-    try {
-        body = await res.json();
-    } catch {
-        return { ok: false, error: 'API-Football returned an unparseable response' };
-    }
-
-    if (Array.isArray(body.errors) && body.errors.length > 0) {
-        const messages = body.errors
-            .filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
-            .map((e) => e.trim());
-        return { ok: false, error: messages.length > 0 ? messages.join('; ') : 'API-Football errors' };
+        return {
+            ok: false,
+            error: error instanceof Error ? error.message : 'API-Football request failed',
+            ...(error instanceof BudgetExhausted ? { budgetStopped: true } : {}),
+        };
     }
 
     const entry = body.response?.[0];
@@ -95,6 +104,18 @@ export async function fetchFixturePrediction(fixtureId: number): Promise<ApiFixt
 
     const formHome = entry?.teams?.home?.last_5?.form?.trim();
     const formAway = entry?.teams?.away?.last_5?.form?.trim();
+    const homeGoals = entry?.teams?.home?.league?.goals;
+    const awayGoals = entry?.teams?.away?.league?.goals;
+    const leagueGoals = {
+        home: {
+            for: parseNumber(homeGoals?.for?.average),
+            against: parseNumber(homeGoals?.against?.average),
+        },
+        away: {
+            for: parseNumber(awayGoals?.for?.average),
+            against: parseNumber(awayGoals?.against?.average),
+        },
+    };
 
     return {
         ok: true,
@@ -109,6 +130,7 @@ export async function fetchFixturePrediction(fixtureId: number): Promise<ApiFixt
                 home: formHome && formHome.length > 0 ? formHome : undefined,
                 away: formAway && formAway.length > 0 ? formAway : undefined,
             },
+            leagueGoals,
         },
     };
 }

@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { isCronRequestAuthorized } from '@/lib/cron-auth';
 import { syncFixtures } from '@/lib/sync-fixtures';
+import { createDb } from '@/lib/db/client';
+import { getApiFootballBlockMessage } from '@/lib/api-football-hub';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,6 +15,20 @@ export async function GET(req: Request) {
     }
     if (!isCronRequestAuthorized(req)) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
+    }
+
+    const db = createDb();
+    if (!db) {
+        return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
+    }
+    const block = await getApiFootballBlockMessage(db);
+    if (block) {
+        return NextResponse.json({
+            ok: true,
+            skipped: true,
+            reason: block.reason,
+            message: block.message,
+        });
     }
 
     try {
