@@ -115,6 +115,14 @@ export function createApiMock(actual: typeof ApiClientModule): typeof ApiClientM
                     );
                     return settle(env.matchesMode, result, env.delayMs);
                 },
+                dateCounts: async (from?: string, to?: string, scope?: string, tz?: number) => {
+                    record(
+                        `/api/app/matches/date-counts?from=${from ?? ''}&to=${to ?? ''}&scope=${scope ?? ''}&tz=${tz ?? ''}`,
+                        200,
+                        Object.keys(env.dateCounts.counts).length,
+                    );
+                    return settle(env.matchesMode, env.dateCounts, env.delayMs);
+                },
             },
             users: {
                 ...actual.api.users,
