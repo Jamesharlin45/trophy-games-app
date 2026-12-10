@@ -302,6 +302,15 @@ export const api = {
          * to bucket finished matches into the caller's local calendar day. */
         history: (limit?: number, date?: string, tz?: number) =>
             request<HistoryResponse>('/matches/history', { query: { limit, date, tz } }),
+        /** Per-day published-tip counts for the date strip. Returns numbers only. */
+        dateCounts: (
+            from: string,
+            to: string,
+            scope: 'all' | 'free' | 'vip' | 'paid' | 'finished',
+            tz?: number,
+        ) => request<{ counts: Record<string, number> }>('/matches/date-counts', {
+            query: { from, to, scope, tz },
+        }),
         byId: (matchId: string) =>
             request<ApiMatch | null>('/matches/by-id', { query: { matchId } }),
     },

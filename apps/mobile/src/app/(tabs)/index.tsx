@@ -1,6 +1,7 @@
 import { View, Text, ScrollView, TouchableOpacity, StyleSheet, RefreshControl, TextInput } from 'react-native';
 import { Zap, Search } from 'lucide-react-native';
 import { useState, useCallback, useMemo } from 'react';
+import { useFocusEffect } from 'expo-router';
 import { MatchSectionList } from '../../components/neon/MatchSectionList';
 import { DatePickerStrip } from '../../components/DatePickerStrip';
 import { SkeletonList } from '../../components/Skeleton';
@@ -78,13 +79,6 @@ function FreeTipsScreen() {
         return leagueMatch && searchMatch;
     });
 
-    const onRefresh = useCallback(async () => {
-        connection.arm();
-        setRefreshing(true);
-        await refetch();
-        setRefreshing(false);
-    }, [connection, refetch]);
-
     const dates = useMemo(() => {
         const d: string[] = [];
         for (let i = -3; i <= 3; i++) {
@@ -94,6 +88,37 @@ function FreeTipsScreen() {
         }
         return d;
     }, []);
+
+    const [dateCounts, setDateCounts] = useState<Record<string, number> | undefined>(undefined);
+
+    const loadDateCounts = useCallback(async () => {
+        const from = dates[0];
+        const to = dates[dates.length - 1];
+        if (!from || !to) {
+            setDateCounts(undefined);
+            return;
+        }
+        setDateCounts(undefined);
+        try {
+            const res = await api.matches.dateCounts(from, to, 'all');
+            setDateCounts(res.counts ?? {});
+        } catch {
+            setDateCounts(undefined);
+        }
+    }, [dates]);
+
+    useFocusEffect(
+        useCallback(() => {
+            void loadDateCounts();
+        }, [loadDateCounts]),
+    );
+
+    const onRefresh = useCallback(async () => {
+        connection.arm();
+        setRefreshing(true);
+        await Promise.all([refetch(), loadDateCounts()]);
+        setRefreshing(false);
+    }, [connection, refetch, loadDateCounts]);
 
     if (error && !loading) {
         return (
@@ -175,6 +200,7 @@ function FreeTipsScreen() {
                         dates={dates}
                         selectedDate={selectedDate}
                         onSelectDate={(date) => setSelectedDate(date)}
+                        counts={dateCounts}
                     />
                 </View>
             </View>

@@ -14,6 +14,8 @@ export default {
         offlineTitle: 'Pas de connexion',
         offlineBody: "Impossible de joindre les serveurs. Vérifiez votre connexion et réessayez.",
         offlineRetryFailed: 'Toujours inaccessible. Vérifiez votre connexion et réessayez.',
+        matchSingular: 'match',
+        matchPlural: 'matchs',
         telegramErrorTitle: "Impossible d'ouvrir Telegram",
         telegramErrorBody: 'Vérifiez que Telegram est installé, puis réessayez.',
     },
