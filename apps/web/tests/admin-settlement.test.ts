@@ -1,4 +1,4 @@
-import { describe, expect, it, mock } from 'bun:test';
+import { afterAll, describe, expect, it, mock } from 'bun:test';
 import {
     SettlementAiFatalError,
     type SettlementAiClient,
@@ -38,6 +38,12 @@ mock.module('../lib/api-football', () => ({
     readApiFootballResponse: mock(async () => ({})),
     TEAM_SEARCH_MIN_REMAINING: 15,
 }));
+
+// Bun module mocks are process-global; restore them when this file finishes
+// so later test files observe the real modules.
+afterAll(() => {
+    mock.restore();
+});
 
 const {
     createSettlementBudget,
