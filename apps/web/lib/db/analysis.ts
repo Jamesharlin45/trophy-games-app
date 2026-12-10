@@ -174,6 +174,8 @@ export interface StoredCandidatePick extends StructuredPickFields {
     pickOdds?: number | null;
     oddsBookmakers?: number | null;
     oddsFetchedAt?: string | null;
+    /** API-Football's own prediction, kept as one evidence-only line. */
+    externalPrediction?: string;
     source?: PickSource;
     /** Assignment fit score for the tier this candidate was selected for. */
     fitScore?: number;
@@ -207,6 +209,8 @@ export interface StoredProposal extends StructuredPickFields {
     pickOdds?: number | null;
     oddsBookmakers?: number | null;
     oddsFetchedAt?: string | null;
+    /** API-Football's own prediction, kept as one evidence-only line. */
+    externalPrediction?: string;
     /** Tier-quota assignment metadata (additive). */
     source?: PickSource;
     forced?: boolean;
@@ -241,6 +245,8 @@ export interface Recommendation extends StructuredPickFields {
     pickOdds?: number | null;
     oddsBookmakers?: number | null;
     oddsFetchedAt?: string | null;
+    /** API-Football's own prediction, kept as one evidence-only line. */
+    externalPrediction?: string;
     /** Tier-quota assignment metadata (additive). */
     source?: PickSource;
     forced?: boolean;
@@ -394,7 +400,7 @@ function predictionFieldsEqual(previous: Partial<AiPrediction>, next: AiPredicti
     const keys: (keyof AiPrediction)[] = [
         'prediction', 'confidence', 'reasoning', 'suggestedBet', 'risk', 'sources', 'pick',
         'market', 'selection', 'line', 'probability', 'edge', 'valueScore', 'pickOdds', 'oddsBookmakers', 'oddsFetchedAt',
-        'forced', 'forced_reason', 'source',
+        'externalPrediction', 'forced', 'forced_reason', 'source',
     ];
     return keys.every((key) => JSON.stringify(previous[key]) === JSON.stringify(next[key]));
 }
@@ -470,6 +476,7 @@ export async function publishRecommendation(
         ...(rec.pickOdds !== undefined ? { pickOdds: rec.pickOdds } : {}),
         ...(rec.oddsBookmakers !== undefined ? { oddsBookmakers: rec.oddsBookmakers } : {}),
         ...(rec.oddsFetchedAt !== undefined ? { oddsFetchedAt: rec.oddsFetchedAt } : {}),
+        ...(rec.externalPrediction !== undefined ? { externalPrediction: rec.externalPrediction } : {}),
         ...(rec.source !== undefined ? { source: rec.source } : {}),
         ...(rec.forced !== undefined ? { forced: rec.forced } : {}),
         ...(rec.forcedReason !== undefined ? { forced_reason: rec.forcedReason } : {}),
@@ -1009,8 +1016,6 @@ export async function runAutomatedAnalysis(
     db: SupabaseClient,
     input: { date: string },
 ): Promise<RunAutomatedAnalysisResult> {
-    const apiFootballKey = process.env.API_FOOTBALL_KEY?.trim();
-    if (!apiFootballKey) throw new Error('API_FOOTBALL_KEY is not configured');
     const deepSeekApiKey = process.env.DEEPSEEK_API_KEY?.trim();
     if (!deepSeekApiKey) throw new Error('DEEPSEEK_API_KEY is not configured');
     const errors: string[] = [];
@@ -1039,7 +1044,7 @@ export async function runAutomatedAnalysis(
     // 3. /predictions?fixture= for each shortlisted match (≤ MAX_PREDICTION_CALLS).
     const predictions = new Map<number, ApiFixturePrediction>();
     for (const match of shortlist) {
-        const result = await fetchFixturePrediction(match.id);
+        const result = await fetchFixturePrediction(match.id, 'analysis');
         if (result.ok && result.prediction && hasPredictionData(result.prediction)) {
             predictions.set(match.id, result.prediction);
         } else {

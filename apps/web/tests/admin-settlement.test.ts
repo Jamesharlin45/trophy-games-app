@@ -160,6 +160,32 @@ describe('settleSelectedMatches', () => {
         expect(stored.settled_by).toBe('ai');
     });
 
+    it('keeps corners pending without fixture statistics, even in AI mode', async () => {
+        const match = row({
+            id: 'm-stats',
+            ai_prediction: {
+                prediction: 'Corners Over 9.5',
+                confidence: 0.6,
+                reasoning: [],
+                generatedAt: '2026-01-01T00:00:00.000Z',
+            },
+        });
+        const fake = createFakeDb({ matches: [match] });
+        const ai = stubClient({ outcome: 'won', reason: 'AI guessed corners.', model: 'deepseek-chat' });
+
+        const summary = await settleSelectedMatches(fake.client, ['m-stats'], {
+            mode: 'ai',
+            aiClient: ai,
+            budget: createSettlementBudget(15),
+        });
+
+        expect(summary.settled).toBe(0);
+        expect(summary.pending).toHaveLength(1);
+        expect(summary.pending[0]?.reason).toContain('corner statistics unavailable');
+        expect(ai.calls).toHaveLength(0);
+        expect(fake.rows('matches')[0]?.result).toBeNull();
+    });
+
     it('never overwrites an admin settlement', async () => {
         const match = row({ id: 'm4', result: 'win', settled_by: 'admin', settle_reason: 'manual' });
         const fake = createFakeDb({ matches: [match] });

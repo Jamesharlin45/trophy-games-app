@@ -30,7 +30,15 @@ export type AuditAction =
   | 'request.deleted'
   | 'settle'
   | 'cleanup'
-  | 'revoke_all_after';
+  | 'revoke_all_after'
+  | 'goals.prediction'
+  | 'goals.publish'
+  | 'api-football-probe'
+  | 'api-football-feature'
+  | 'api-football-switch'
+  | 'api-football-kill-switch-on'
+  | 'api-football-kill-switch-off'
+  | 'api-football-resume';
 
 export interface AuditInput {
   action: AuditAction;

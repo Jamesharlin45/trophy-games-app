@@ -47,10 +47,12 @@ export interface MatchData {
         pickOdds?: number | null;
         oddsBookmakers?: number | null;
         oddsFetchedAt?: string | null;
+        /** API-Football's own prediction, shown as evidence only. */
+        externalPrediction?: string;
         /** Tier-quota honesty markers (additive). */
         forced?: boolean;
         forced_reason?: string;
-        source?: 'ai' | 'odds-fallback';
+        source?: 'ai' | 'odds-fallback' | 'goals-predictor';
     };
     odds?: {
         home: number;

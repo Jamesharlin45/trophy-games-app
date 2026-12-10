@@ -43,6 +43,7 @@ interface StoredCandidate {
   valueScore?: number | null;
   pickOdds?: number | null;
   source?: 'ai' | 'odds-fallback';
+  externalPrediction?: string;
   fitScore?: number;
 }
 
@@ -71,6 +72,7 @@ interface MatchRecommendation {
   pickOdds?: number | null;
   oddsBookmakers?: number | null;
   oddsFetchedAt?: string | null;
+  externalPrediction?: string;
   source?: 'ai' | 'odds-fallback';
   forced?: boolean;
   forcedReason?: string;
@@ -1375,9 +1377,14 @@ export default function AnalysisPage() {
                         <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-600 dark:text-zinc-400">
                           <span><span className="font-semibold text-zinc-500">Market:</span> {marketLabel(rec.market, rec.selection, rec.line) ?? rec.market ?? '—'}</span>
                           <span><span className="font-semibold text-zinc-500">Prob:</span> {(rec.probability ?? rec.confidence ?? 0)}%</span>
-                          <span><span className="font-semibold text-zinc-500">Odds:</span> {typeof rec.pickOdds === 'number' ? rec.pickOdds.toFixed(2) : 'odds not available'}</span>
+                          <span><span className="font-semibold text-zinc-500">Odds:</span> {typeof rec.pickOdds === 'number'
+                            ? `${rec.pickOdds.toFixed(2)}${typeof rec.oddsBookmakers === 'number' && rec.oddsBookmakers > 0 ? ` · ${rec.oddsBookmakers} bookmaker${rec.oddsBookmakers === 1 ? '' : 's'}` : ''}${rec.oddsFetchedAt ? ` · fetched ${new Date(rec.oddsFetchedAt).toLocaleString()}` : ''}`
+                            : 'odds not available'}</span>
                           <span><span className="font-semibold text-zinc-500">Edge:</span> {typeof rec.edge === 'number' ? `${rec.edge > 0 ? '+' : ''}${rec.edge.toFixed(1)}pp` : '—'}</span>
                         </div>
+                        {rec.externalPrediction && (
+                          <p className="mt-1 text-[11px] text-sky-700 dark:text-sky-400"><span className="font-semibold">External data:</span> {rec.externalPrediction}</p>
+                        )}
                         {rec.forced && rec.forcedReason && (
                           <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400"><span className="font-semibold">Forced:</span> {rec.forcedReason}</p>
                         )}

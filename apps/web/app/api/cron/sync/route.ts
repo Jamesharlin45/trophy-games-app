@@ -3,6 +3,7 @@ import { nowIso, toIso } from '@/lib/db/dates';
 import { createDb } from '@/lib/db/client';
 import { syncFixtures, type SyncFixturesResult } from '@/lib/sync-fixtures';
 import { isCronRequestAuthorized } from '@/lib/cron-auth';
+import { getApiFootballBlockMessage } from '@/lib/api-football-hub';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -30,6 +31,17 @@ export async function GET(req: Request) {
     const db = createDb();
     if (!db) {
         return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
+    }
+
+    const block = await getApiFootballBlockMessage(db);
+    if (block) {
+        return NextResponse.json({
+            ok: true,
+            skipped: true,
+            reason: block.reason,
+            message: block.message,
+            results: [],
+        });
     }
 
     const today = nowIso().split('T')[0];

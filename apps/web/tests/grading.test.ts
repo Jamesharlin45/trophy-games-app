@@ -416,6 +416,34 @@ describe('statistics markets', () => {
     it('leaves cards pending without stored stats', () => {
         expect(gradeMarket('Cards Over 3.5', ft(1, 0))).toBe(null);
     });
+
+    it('voids a corners integer line that lands exactly on the total', () => {
+        expect(gradeMarket('Corners Over 10', ft(1, 0, { stats: { corners: { home: 7, away: 3 } } }))).toBe('void');
+        expect(gradeMarket('Corners Under 10', ft(1, 0, { stats: { corners: { home: 7, away: 3 } } }))).toBe('void');
+    });
+
+    it('counts red cards in the card total when present', () => {
+        expect(gradeMarket('Cards Over 4.5', ft(1, 0, { stats: { cards: { home: 3, away: 2 } } }))).toBe('won');
+        expect(gradeMarket('Cards Under 4.5', ft(1, 0, { stats: { cards: { home: 3, away: 2 } } }))).toBe('lost');
+    });
+
+    it('prefers the explicit card total over the yellow-card fallback', () => {
+        const stats = {
+            cards: { home: 1, away: 1 },
+            yellowCards: { home: 4, away: 4 },
+        };
+        expect(gradeMarket('Cards Under 3.5', ft(1, 0, { stats }))).toBe('won');
+    });
+
+    it('settles a zero-corner under when both sides had none', () => {
+        expect(gradeMarket('Corners Under 0.5', ft(1, 0, { stats: { corners: { home: 0, away: 0 } } }))).toBe('won');
+    });
+
+    it('explains why a corners pick stays pending', () => {
+        const detail = gradePickDetailed({ text: 'Corners Over 9.5' }, ft(1, 0));
+        expect(detail.outcome).toBe(null);
+        expect(detail.reason).toContain('corner statistics unavailable');
+    });
 });
 
 describe('structured AI fields and ungradable picks', () => {

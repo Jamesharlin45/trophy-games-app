@@ -26,6 +26,7 @@ import {
     getRateLimitRemaining,
     type ApiFootballFixture,
 } from './api-football';
+import { getApiFootballBlockMessage } from './api-football-hub';
 import type { MatchRow } from './db/types';
 import {
     createSettlementBudget,
@@ -94,7 +95,7 @@ export interface SyncResultsResult {
     /** True when the throttle, budget guard or due-tip check skipped the run. */
     throttled: boolean;
     /** Reason for a skipped run (safe to show in the admin response). */
-    skippedReason?: 'recently-synced' | 'budget' | 'no-due-tip';
+    skippedReason?: 'recently-synced' | 'budget' | 'paused' | 'no-due-tip';
     /** Dates the helper was called for. */
     dates: string[];
     /** Fixtures returned by the API for those dates. */
@@ -204,12 +205,17 @@ export async function hasPublishedTipAwaitingResult(db: SupabaseClient): Promise
  * tip is actually waiting for a result.
  */
 export async function maybeSyncResultsAfter(db: SupabaseClient): Promise<SyncResultsResult> {
-    const skipped = (reason: 'recently-synced' | 'budget' | 'no-due-tip'): SyncResultsResult => ({
+    const skipped = (
+        reason: 'recently-synced' | 'budget' | 'paused' | 'no-due-tip',
+    ): SyncResultsResult => ({
         ...emptyResult(),
         throttled: true,
         skippedReason: reason,
     });
     if (await resultsRecentlySynced(db)) return skipped('recently-synced');
+    // Fail fast when the hub is paused, disabled or out of daily budget instead
+    // of letting every fixture fetch throw and fill the error list.
+    if (await getApiFootballBlockMessage(db)) return skipped('paused');
     if (remainingCalls() < BUDGET_MIN_REMAINING) return skipped('budget');
     try {
         if (!(await hasPublishedTipAwaitingResult(db))) return skipped('no-due-tip');
@@ -330,7 +336,7 @@ export async function syncResults(
     for (const date of dates) {
         if (remainingCalls() < BUDGET_MIN_REMAINING) break;
         try {
-            const fixtures = await fetchFixtures(date);
+            const fixtures = await fetchFixtures(date, 'settlement');
             callsUsed += 1;
             fixturesByDate.set(date, fixtures);
             result.fetched += fixtures.length;
