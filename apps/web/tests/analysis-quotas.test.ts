@@ -28,6 +28,7 @@ import {
     type StoredProposal,
 } from '../lib/db/analysis';
 import { bestOddsFallbackPick, type OddsBookmaker } from '../lib/api-football-odds';
+import { externalPredictionSummary, type ApiFixturePrediction } from '../lib/api-football-predictions';
 import type { MatchRow } from '../lib/db/types';
 
 // ---------------------------------------------------------------------------
@@ -837,6 +838,47 @@ describe('run endpoint helpers', () => {
         expect(pickOdds > 1).toBe(true);
         expect(analysis.proposal.reasoning.some((line) => line.toLowerCase().includes('odds fallback'))).toBe(true);
         expect(analysis.proposal.reasoning.some((line) => line.toLowerCase().includes('ai analysis did not produce'))).toBe(true);
+    });
+
+    it('passes the external prediction to every prompt as one evidence-only line', async () => {
+        process.env.DEEPSEEK_API_KEY = 'test-deepseek-key';
+        delete process.env.API_FOOTBALL_KEY;
+
+        const bodies: string[] = [];
+        globalThis.fetch = (async (
+            input: Parameters<typeof fetch>[0],
+            init?: Parameters<typeof fetch>[1],
+        ) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+            if (url.includes('api.deepseek.com')) {
+                bodies.push(typeof init?.body === 'string' ? init.body : '');
+                return new Response(JSON.stringify({ choices: [{ message: { content: VALID_ANALYST_CONTENT } }] }), { status: 200 });
+            }
+            throw new Error(`unexpected fetch ${url}`);
+        }) as typeof fetch;
+
+        const prediction: ApiFixturePrediction = {
+            advice: 'Home win',
+            underOver: '-2.5',
+            expectedGoals: { home: 1.6, away: 0.9 },
+            percent: { home: 55, draw: 25, away: 20 },
+        };
+        const summary = externalPredictionSummary(prediction);
+        const row = matchRow('match-external', 'af-9100') as unknown as MatchRow;
+
+        // Both the analyst and verifier prompts see the line, and neither
+        // publishes it as our pick.
+        const analysis = await analyseMatch(row, 'test-deepseek-key', { bookmakers: null, prediction });
+
+        expect(bodies.length).toBeGreaterThanOrEqual(2);
+        for (const body of bodies) {
+            expect(body.split('externalData:').length - 1).toBe(1);
+            expect(body).toContain('API-Football says: advice Home win');
+            expect(body).toContain('under 2.5 goals');
+            expect(body).toContain('expected goals 1.6-0.9');
+        }
+        expect(analysis.proposal.externalPrediction).toBe(summary);
+        expect(analysis.proposal.suggestedBet).not.toBe('Home win');
     });
 });
 

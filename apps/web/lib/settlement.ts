@@ -17,6 +17,7 @@ import { nowIso } from '@/lib/db/dates';
 import { fetchFixtureResults, getRateLimitRemaining } from './api-football';
 import { fixtureIdFromExternalId, isFinalStatus } from './match-utils';
 import { recordAudit } from './db/audit';
+import { loadMatchStats, upsertMatchStats } from './db/match-stats';
 import type { MatchRow } from './db/types';
 import {
     gradePickDetailed,
@@ -184,7 +185,7 @@ function statisticsText(stats: MatchStatistics | null | undefined): string | nul
 }
 
 /** Scores from the stored row (used by admin/manual settlement). */
-export function scoresFromRow(row: MatchRow): MatchScores {
+export function scoresFromRow(row: MatchRow, storedStats?: MatchStatistics | null): MatchScores {
     const score = parsePair(row.score);
     const details = (row.details ?? {}) as Record<string, unknown>;
     return {
@@ -192,7 +193,7 @@ export function scoresFromRow(row: MatchRow): MatchScores {
         away: score.away,
         htHome: detailNumber(details, 'htHomeScore', 'halfTimeHomeScore'),
         htAway: detailNumber(details, 'htAwayScore', 'halfTimeAwayScore'),
-        stats: statisticsFromRow(row),
+        stats: storedStats ?? statisticsFromRow(row),
     };
 }
 
@@ -259,9 +260,15 @@ export async function decideSettlement(
     }
 
     const mode = options.mode ?? 'auto';
+    const graded = gradePickDetailed(input, scores);
+    // Corners/cards can only be graded from real fixture statistics. When the
+    // API did not return them, leave the pick pending instead of asking the AI
+    // to guess a total — even in an explicit AI mode.
+    if (/statistics unavailable/i.test(graded.reason)) {
+        return { outcome: null, source: 'none', reason: graded.reason, market: graded.market };
+    }
     let engineReason = '';
     if (mode === 'auto') {
-        const graded = gradePickDetailed(input, scores);
         if (graded.outcome !== null) {
             return {
                 outcome: graded.outcome,
@@ -424,13 +431,14 @@ async function settleRows(
 ): Promise<SettlementSummary> {
     const summary = emptySummary(rows.length);
     summary.found = rows.length;
+    const storedStats = await loadMatchStats(db, rows.map((row) => row.id));
     for (const row of rows) {
         // Admin results are authoritative: never overwrite them unless forced.
         if (!options.force && (hasResult(row) || row.settled_by === 'admin')) {
             summary.skipped += 1;
             continue;
         }
-        const scores = scoresFromRow(row);
+        const scores = scoresFromRow(row, storedStats.get(row.id) ?? null);
         const decision = await decideSettlement(row, scores, options);
         const updates = settlementUpdates(row, decision, scores, options, forcedSource);
         if (!updates) {
@@ -662,6 +670,7 @@ async function settlePendingMatchesInternal(args: AutoSettleOptions): Promise<Au
         result.budgetStopped = budget.stopped ? budget.stoppedReason : null;
         return result;
     }
+    const storedStats = await loadMatchStats(db, candidates.map((row) => row.id));
 
     // Group fixture ids into batches of 20 for fixtures?ids=id-id-...
     const idToRows = new Map<number, MatchRow[]>();
@@ -685,7 +694,7 @@ async function settlePendingMatchesInternal(args: AutoSettleOptions): Promise<Au
             break;
         }
         try {
-            const fixtures = await fetchFixtureResults(batch);
+            const fixtures = await fetchFixtureResults(batch, 'settlement');
             result.apiRequestsUsed += 1;
             for (const fixture of fixtures) fixturesById.set(fixture.id, fixture);
         } catch (err) {
@@ -739,8 +748,17 @@ async function settlePendingMatchesInternal(args: AutoSettleOptions): Promise<Au
                 away: fixture.awayScore,
                 htHome: fixture.htHomeScore ?? null,
                 htAway: fixture.htAwayScore ?? null,
-                stats: statisticsFromRow(row),
+                stats: fixture.statistics ?? storedStats.get(row.id) ?? statisticsFromRow(row),
             };
+
+            if (fixture.statistics && !dryRun) {
+                try {
+                    await upsertMatchStats(db, row.id, fixture.statistics, now);
+                    storedStats.set(row.id, fixture.statistics);
+                } catch (statsError) {
+                    result.errors.push(`${row.external_id ?? row.id}: ${statsError instanceof Error ? statsError.message : String(statsError)}`);
+                }
+            }
 
             const decision = await decideSettlement(row, scores, {
                 mode: args.mode ?? 'auto',

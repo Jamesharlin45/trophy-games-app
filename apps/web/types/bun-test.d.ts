@@ -7,6 +7,13 @@ declare module 'bun:test' {
         toBeNull(): void;
         toBeTruthy(): void;
         toBeFalsy(): void;
+        toBeDefined(): void;
+        toBeCloseTo(expected: number, numDigits?: number): void;
+        toBeGreaterThan(expected: number | bigint): void;
+        toBeGreaterThanOrEqual(expected: number | bigint): void;
+        toBeLessThan(expected: number | bigint): void;
+        toBeLessThanOrEqual(expected: number | bigint): void;
+        toMatch(expected: string | RegExp): void;
         toContain(expected: unknown): void;
         toHaveLength(length: number): void;
         not: Omit<Expectation, 'not'>;

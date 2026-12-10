@@ -7,6 +7,7 @@ import { syncFixtures, type SyncFixturesResult } from '@/lib/sync-fixtures';
 import { settleMatches } from '@/lib/settle';
 import { backfillMissingLogos } from '@/lib/db/logos';
 import { isCronRequestAuthorized } from '@/lib/cron-auth';
+import { getApiFootballBlockMessage } from '@/lib/api-football-hub';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -30,6 +31,19 @@ export async function GET(req: Request) {
     const db = createDb();
     if (!db) {
         return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
+    }
+
+    const block = await getApiFootballBlockMessage(db);
+    if (block) {
+        return NextResponse.json({
+            ok: true,
+            skipped: true,
+            reason: block.reason,
+            message: block.message,
+            sync: null,
+            settle: null,
+            analysis: null,
+        });
     }
 
     const date = nowIso().split('T')[0];

@@ -1,7 +1,9 @@
 // Reworked "Run Analysis": analyse stored Supabase matches for the selected
 // date (daily) or week (weekly) with DeepSeek web search.
 //
-// - No football APIs are called in this flow.
+// - Football data is read only through the API-Football hub: the analyst gets
+//   one evidence-only external-prediction line and cached bookmaker odds.
+//   Neither ever becomes our pick by itself (odds fallback is explicit).
 // - Tier split constants are at the top of this file.
 // - Input: only matches with tier 'unassigned', no result and a Scheduled
 //   status; matches that have already started are never picked.
@@ -46,11 +48,19 @@ import {
     budgetAllowsRequest,
     extract1x2Odds,
     getFixtureBookmakers,
+    getFixtureOddsFetchedAt,
     getPreferredBookmakerId,
     resolveOddsForPick,
     type FallbackOddsPick,
     type OddsBookmaker,
 } from '../api-football-odds';
+import {
+    externalEvidenceLine,
+    externalPredictionSummary,
+    fetchFixturePrediction,
+    type ApiFixturePrediction,
+} from '../api-football-predictions';
+import { storeMatchEnrichment, type StoredEnrichmentOdds } from './match-enrichment';
 
 // --- Tier quota constants (top of this file) ---
 // Every completed run publishes EXACTLY these counts whenever enough matches
@@ -194,6 +204,8 @@ export interface CandidatePick {
     pickOdds?: number | null;
     oddsBookmakers?: number | null;
     oddsFetchedAt?: string | null;
+    /** API-Football's own prediction, kept as one evidence-only line. */
+    externalPrediction?: string;
     /** 'ai' for analyst/verifier output, 'odds-fallback' for the odds pick. */
     source?: PickSource;
     /** Fit score for the tier profile this candidate represents. */
@@ -451,7 +463,7 @@ function oddsScoreOf(row: MatchRow): number {
 
 // --- Prompts ---
 
-function buildAnalystUserPrompt(row: MatchRow, oddsContext?: string): string {
+function buildAnalystUserPrompt(row: MatchRow, oddsContext?: string, externalData?: string): string {
     const context = [
         `id: ${row.id}`,
         `league: ${row.league}`,
@@ -462,6 +474,7 @@ function buildAnalystUserPrompt(row: MatchRow, oddsContext?: string): string {
         `score: ${row.score}`,
         row.odds ? `odds1x2: ${JSON.stringify(row.odds)}` : null,
         oddsContext ? `bookmakerOdds: ${oddsContext}` : null,
+        externalData ? externalData : null,
         row.details ? `details: ${JSON.stringify(row.details)}` : null,
     ].filter((v): v is string => v !== null);
     return `Analyze this football match. Evaluate several markets before choosing.\n${context.join('\n')}\n\nAllowed markets and selections (ONLY these): ${marketMenuText()}\n\nReturn ONLY valid JSON with this shape:\n{\n  "candidates": [\n    { "market": "total_goals", "selection": "over", "line": 2.5, "probability": 72, "reasoning": ["...","...","..."] }\n  ],\n  "best": { "market": "total_goals", "selection": "over", "line": 2.5, "probability": 72, "pick": "Over 2.5 Goals", "confidence": 72, "risk": "medium", "reasoning": ["...","...","..."], "sources": [] }\n}\nRules: up to 5 candidates. probability is 0-100. Prefer value (edge) when odds are given. If no market has enough support, return {"pick":"No pick","confidence":0,"risk":"high","reasoning":["..."],"sources":[]}.`;
@@ -482,8 +495,8 @@ function pickToJson(p: PerMatchResult): Record<string, unknown> {
     };
 }
 
-function buildVerifierUserPrompt(row: MatchRow, analystPick: PerMatchResult): string {
-    return `Verify the analyst's pick for the match.\nMatch: ${row.home_team} vs ${row.away_team} (id: ${row.id}, league: ${row.league}, timestamp: ${row.kickoff})\nAnalyst output (JSON, including its market and sources): ${JSON.stringify(pickToJson(analystPick))}\n\nAllowed markets and selections (ONLY these): ${marketMenuText()}\n\nKeep, adjust or replace the market with a safer gradeable one. Return ONLY the JSON object with the same shape as the analyst output.`;
+function buildVerifierUserPrompt(row: MatchRow, analystPick: PerMatchResult, externalData?: string): string {
+    return `Verify the analyst's pick for the match.\nMatch: ${row.home_team} vs ${row.away_team} (id: ${row.id}, league: ${row.league}, timestamp: ${row.kickoff})${externalData ? `\n${externalData}` : ''}\nAnalyst output (JSON, including its market and sources): ${JSON.stringify(pickToJson(analystPick))}\n\nAllowed markets and selections (ONLY these): ${marketMenuText()}\n\nKeep, adjust or replace the market with a safer gradeable one. Return ONLY the JSON object with the same shape as the analyst output.`;
 }
 
 // --- Parsing model output ---
@@ -681,6 +694,7 @@ function toStoredCandidate(pick: CandidatePick): StoredCandidatePick {
         ...(pick.pickOdds !== undefined ? { pickOdds: pick.pickOdds } : {}),
         ...(pick.oddsBookmakers !== undefined ? { oddsBookmakers: pick.oddsBookmakers } : {}),
         ...(pick.oddsFetchedAt !== undefined ? { oddsFetchedAt: pick.oddsFetchedAt } : {}),
+        ...(pick.externalPrediction !== undefined ? { externalPrediction: pick.externalPrediction } : {}),
         ...(pick.source !== undefined ? { source: pick.source } : {}),
         ...(pick.fitScore !== undefined ? { fitScore: pick.fitScore } : {}),
     };
@@ -705,6 +719,7 @@ export function candidateFromStored(candidate: StoredCandidatePick, anchor: Cand
         pickOdds: candidate.pickOdds ?? null,
         oddsBookmakers: candidate.oddsBookmakers ?? null,
         oddsFetchedAt: candidate.oddsFetchedAt ?? null,
+        externalPrediction: candidate.externalPrediction ?? anchor.externalPrediction,
         source: candidate.source,
         fitScore: candidate.fitScore,
     };
@@ -783,6 +798,7 @@ function candidateAnchorFromProposal(proposal: StoredProposal): CandidatePick {
         pickOdds: proposal.pickOdds ?? null,
         oddsBookmakers: proposal.oddsBookmakers ?? null,
         oddsFetchedAt: proposal.oddsFetchedAt ?? null,
+        externalPrediction: proposal.externalPrediction,
         source: proposal.source,
         fitScore: proposal.fitScore,
     };
@@ -832,13 +848,14 @@ async function callAnalyst(
     apiKey: string,
     previousErrors?: string[],
     oddsContext?: string,
+    externalData?: string,
 ): Promise<ParsedAnalystOutput> {
     const correction = previousErrors && previousErrors.length > 0
         ? `\n\nYour previous answer was rejected: ${previousErrors.join('; ')}. Return a valid JSON object with an allowed market/selection, a numeric line where required and 3-5 reasoning points, or {"pick":"No pick"} only when no market is supported.`
         : '';
     // Keep multiple candidate evaluations so the tier profiles can choose the
     // best market for each tier instead of forcing one pick onto all tiers.
-    const out = await callDeepSeek(SYSTEM_PROMPT_ANALYST, `${buildAnalystUserPrompt(row, oddsContext)}${correction}`, apiKey, {
+    const out = await callDeepSeek(SYSTEM_PROMPT_ANALYST, `${buildAnalystUserPrompt(row, oddsContext, externalData)}${correction}`, apiKey, {
         search: true,
         maxTokens: ANALYST_MAX_TOKENS,
     });
@@ -849,10 +866,11 @@ async function callVerifier(
     row: MatchRow,
     analystPick: PerMatchResult,
     apiKey: string,
+    externalData?: string,
 ): Promise<ParsedPickOutcome> {
     const out = await callDeepSeek(
         SYSTEM_PROMPT_VERIFIER,
-        buildVerifierUserPrompt(row, analystPick),
+        buildVerifierUserPrompt(row, analystPick, externalData),
         apiKey,
         { search: false, maxTokens: VERIFIER_MAX_TOKENS },
     );
@@ -866,10 +884,15 @@ export interface MatchAnalysis {
 }
 
 /** Optional dependencies for {@link analyseMatch}, mainly used by tests so a
- * run can be exercised without the budget-guarded odds fetch. Passing
- * `bookmakers` (even `null` meaning "no odds feed") replaces the fetch. */
+ * run can be exercised without the budget-guarded API fetches. Passing
+ * `bookmakers` (even `null` meaning "no odds feed") replaces the odds fetch;
+ * passing `prediction` (even `null`) replaces the predictions fetch. */
 export interface AnalyseMatchOptions {
     bookmakers?: OddsBookmaker[] | null;
+    prediction?: ApiFixturePrediction | null;
+    /** Store the enrichment and read cached predictions through this client. */
+    db?: SupabaseClient | null;
+    now?: Date;
 }
 
 function isFatalDeepSeekError(error: unknown): boolean {
@@ -956,13 +979,46 @@ export async function analyseMatch(
     let oddsContext: string | undefined;
     let failureReason: string | null = null;
 
+    // API-Football's own prediction is evidence only. It never becomes our
+    // pick; it is cached for 12h and passed to the prompts as one line.
+    const injectedPrediction = options.prediction !== undefined;
+    let prediction: ApiFixturePrediction | null = injectedPrediction ? options.prediction ?? null : null;
+    if (!injectedPrediction && Number.isFinite(fixtureId) && fixtureId > 0 && budgetAllowsRequest()) {
+        const result = await fetchFixturePrediction(fixtureId, 'analysis', {
+            ...(options.db !== undefined ? { db: options.db } : {}),
+            ...(options.now !== undefined ? { now: options.now } : {}),
+        });
+        if (result.ok) prediction = result.prediction ?? null;
+    }
+    const externalData = externalEvidenceLine(prediction);
+    const externalPrediction = externalPredictionSummary(prediction);
+
+    const persistEnrichment = async (): Promise<void> => {
+        if (!options.db) return;
+        const uniqueBookmakers = bookmakers
+            ? new Set(bookmakers.map((bookmaker) => bookmaker.id).filter((id) => id > 0)).size
+            : 0;
+        const enrichmentOdds: StoredEnrichmentOdds | null = bookmakers && uniqueBookmakers > 0
+            ? {
+                bookmakers: uniqueBookmakers,
+                fetchedAt: getFixtureOddsFetchedAt(fixtureId) ?? nowIso(),
+                marketOdds1x2: extract1x2Odds(bookmakers, preferredBookmakerId),
+            }
+            : null;
+        try {
+            await storeMatchEnrichment(options.db, row.id, { predictions: prediction, odds: enrichmentOdds });
+        } catch {
+            // Enrichment must never fail the analysis run.
+        }
+    };
+
     // Fetch real bookmaker odds once per match (budget-guarded, cached 3h) so
     // the analyst gets value context and every candidate can be priced without
     // further requests. When bookmakers are injected (tests) the fetch is
     // skipped and the injected feed is used as-is.
     if (!injected && Number.isFinite(fixtureId) && fixtureId > 0 && budgetAllowsRequest()) {
         try {
-            bookmakers = await getFixtureBookmakers(fixtureId);
+            bookmakers = await getFixtureBookmakers(fixtureId, 'analysis');
         } catch {
             // odds not available - proceed without
         }
@@ -971,6 +1027,7 @@ export async function analyseMatch(
         const odds1x2 = extract1x2Odds(bookmakers, preferredBookmakerId);
         if (odds1x2) oddsContext = JSON.stringify(odds1x2);
     }
+    await persistEnrichment();
 
     const candidates: PerMatchResult[] = [];
     let preferredCandidate: PerMatchResult | null = null;
@@ -978,10 +1035,10 @@ export async function analyseMatch(
     // Analyst: web search ON. Structured validation; retry invalid output
     // once. A deliberate "No pick" is kept so the odds fallback can take over.
     try {
-        let analyst = await callAnalyst(row, apiKey, undefined, oddsContext);
+        let analyst = await callAnalyst(row, apiKey, undefined, oddsContext, externalData);
         calls += 1;
         if (analyst.best.status === 'invalid' && analyst.candidates.length === 0) {
-            analyst = await callAnalyst(row, apiKey, analyst.best.errors, oddsContext);
+            analyst = await callAnalyst(row, apiKey, analyst.best.errors, oddsContext, externalData);
             calls += 1;
         }
         if (analyst.candidates.length > 0) {
@@ -1002,10 +1059,10 @@ export async function analyseMatch(
     // A verifier "No pick" does not erase a valid analyst candidate.
     if (preferredCandidate) {
         try {
-            let verifier = await callVerifier(row, preferredCandidate, apiKey);
+            let verifier = await callVerifier(row, preferredCandidate, apiKey, externalData);
             calls += 1;
             if (verifier.status === 'invalid') {
-                verifier = await callVerifier(row, preferredCandidate, apiKey);
+                verifier = await callVerifier(row, preferredCandidate, apiKey, externalData);
                 calls += 1;
             }
             if (verifier.status === 'valid') {
@@ -1037,10 +1094,11 @@ export async function analyseMatch(
     if (enriched.length === 0) {
         if (!injected && !bookmakers && Number.isFinite(fixtureId) && fixtureId > 0 && budgetAllowsRequest()) {
             try {
-                bookmakers = await getFixtureBookmakers(fixtureId);
+                bookmakers = await getFixtureBookmakers(fixtureId, 'analysis');
             } catch {
                 bookmakers = null;
             }
+            await persistEnrichment();
         }
         const fallback = bookmakers ? bestOddsFallbackPick(bookmakers, preferredBookmakerId) : null;
         if (fallback) {
@@ -1049,6 +1107,11 @@ export async function analyseMatch(
             const reason = failureReason ?? 'no valid AI candidate and no odds were available for a fallback';
             return { proposal: noPickProposal(row, reason), calls, noPick: { matchId: row.id, reason } };
         }
+    }
+
+    // The external prediction is attached to every candidate as evidence only.
+    if (externalPrediction !== '') {
+        for (const candidate of enriched) candidate.externalPrediction = externalPrediction;
     }
 
     const preferredKey = preferredCandidate ? candidateKey(preferredCandidate) : null;
@@ -1080,7 +1143,7 @@ async function processChunk(
             next += 1;
             if (idx >= matches.length) return;
             try {
-                const result = await analyseMatch(matches[idx], apiKey);
+                const result = await analyseMatch(matches[idx], apiKey, { db });
                 calls += result.calls;
                 proposals.push(result.proposal);
                 if (result.noPick) noPicks.push(result.noPick);
@@ -1665,6 +1728,7 @@ function toRecommendation(
         ...(candidate.pickOdds !== undefined ? { pickOdds: candidate.pickOdds } : {}),
         ...(candidate.oddsBookmakers !== undefined ? { oddsBookmakers: candidate.oddsBookmakers } : {}),
         ...(candidate.oddsFetchedAt !== undefined ? { oddsFetchedAt: candidate.oddsFetchedAt } : {}),
+        ...(candidate.externalPrediction !== undefined ? { externalPrediction: candidate.externalPrediction } : {}),
         ...(candidate.source !== undefined ? { source: candidate.source } : {}),
         forced,
         ...(forcedReason !== undefined ? { forcedReason } : {}),
@@ -1905,6 +1969,7 @@ function recommendationCandidate(rec: Recommendation): CandidatePick {
         pickOdds: rec.pickOdds,
         oddsBookmakers: rec.oddsBookmakers,
         oddsFetchedAt: rec.oddsFetchedAt,
+        externalPrediction: rec.externalPrediction,
         source: rec.source,
         fitScore: rec.fitScore,
     };

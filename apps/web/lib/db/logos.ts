@@ -212,7 +212,7 @@ export async function resolveLogosForMatch(
     }
     if (input.fixtureId && fixtures.length === 0) {
         try {
-            const apiFixtures = await fetchFixtures(input.date ?? '');
+            const apiFixtures = await fetchFixtures(input.date ?? '', 'other');
             const exact = apiFixtures.find((fixture) => fixture.id === input.fixtureId);
             if (exact) fixtures.push(fixtureValues(exact));
         } catch {

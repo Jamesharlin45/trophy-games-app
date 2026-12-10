@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { nowIso, toIso } from '@/lib/db/dates';
 import { fetchFixtureResults, type ApiFootballFixtureResult } from './api-football';
 import type { MatchRow } from './db/types';
+import { loadMatchStats, upsertMatchStats } from './db/match-stats';
 import { gradeMarket, type SettlementOutcome } from './grading';
 import {
     createSettlementBudget,
@@ -143,7 +144,7 @@ export async function settleMatches(
     const ids = [...idToRow.keys()];
     for (const batch of chunk(ids, MAX_IDS_PER_REQUEST)) {
         try {
-            const results = await fetchFixtureResults(batch);
+            const results = await fetchFixtureResults(batch, 'settlement');
             for (const fixture of results) fixtures.set(fixture.id, fixture);
         } catch (fetchError) {
             errors.push(
@@ -153,6 +154,7 @@ export async function settleMatches(
     }
 
     const now = nowIso();
+    const storedStats = await loadMatchStats(db, rows.map((row) => row.id));
 
     for (const [id, row] of idToRow) {
         const fixture = fixtures.get(id);
@@ -171,12 +173,22 @@ export async function settleMatches(
             continue;
         }
 
+        if (fixture.statistics) {
+            try {
+                await upsertMatchStats(db, row.id, fixture.statistics, now);
+                storedStats.set(row.id, fixture.statistics);
+            } catch (statsError) {
+                errors.push(`${row.external_id}: ${statsError instanceof Error ? statsError.message : String(statsError)}`);
+            }
+        }
+
         const market = row.ai_prediction?.suggestedBet ?? row.ai_prediction?.pick ?? '';
         const scores = {
             home: fixture.homeScore,
             away: fixture.awayScore,
-            htHome: null,
-            htAway: null,
+            htHome: fixture.htHomeScore ?? null,
+            htAway: fixture.htAwayScore ?? null,
+            stats: fixture.statistics ?? storedStats.get(row.id) ?? null,
         };
         const decision = await decideSettlement(row, scores, isVoid
             ? { ...runOptions, voidReason: status }
