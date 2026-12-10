@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "bun test"
+    "test": "bun test --isolate"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.1",
