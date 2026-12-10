@@ -14,6 +14,8 @@ export default {
         offlineTitle: 'Sin conexión',
         offlineBody: 'No pudimos conectar con los servidores. Revisa tu conexión e inténtalo de nuevo.',
         offlineRetryFailed: 'Sigue sin estar disponible. Revisa tu conexión e inténtalo de nuevo.',
+        matchSingular: 'partido',
+        matchPlural: 'partidos',
         telegramErrorTitle: 'No se pudo abrir Telegram',
         telegramErrorBody: 'Asegúrate de tener Telegram instalado y vuelve a intentarlo.',
     },

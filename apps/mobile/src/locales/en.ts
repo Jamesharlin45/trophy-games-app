@@ -14,6 +14,8 @@ export default {
         offlineTitle: 'No connection',
         offlineBody: "We couldn't reach the servers. Check your connection and try again.",
         offlineRetryFailed: 'Still unreachable. Please check your connection and try again.',
+        matchSingular: 'match',
+        matchPlural: 'matches',
         telegramErrorTitle: "Couldn't open Telegram",
         telegramErrorBody: 'Make sure Telegram is installed, then try again.',
     },

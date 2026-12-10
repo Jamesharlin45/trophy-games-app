@@ -25,7 +25,7 @@ import { useIap } from '../../hooks/useIap';
 import { SUBSCRIPTION_PRODUCTS, getTierForProduct } from '@trophy-games/shared/subscriptions';
 import { purchaseFlow } from '../../utils/purchaseFlow';
 import { planTitleFor } from '../../utils/planTitle';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import i18n, { tArray } from '../../locales';
 import { useMembership } from '../../context/MembershipContext';
 
@@ -166,6 +166,30 @@ function PaidTipsScreen() {
         return d;
     }, []);
 
+    const [dateCounts, setDateCounts] = useState<Record<string, number> | undefined>(undefined);
+
+    const loadDateCounts = useCallback(async () => {
+        const from = dates[0];
+        const to = dates[dates.length - 1];
+        if (!from || !to) {
+            setDateCounts(undefined);
+            return;
+        }
+        setDateCounts(undefined);
+        try {
+            const res = await api.matches.dateCounts(from, to, 'paid');
+            setDateCounts(res.counts ?? {});
+        } catch {
+            setDateCounts(undefined);
+        }
+    }, [dates]);
+
+    useFocusEffect(
+        useCallback(() => {
+            void loadDateCounts();
+        }, [loadDateCounts]),
+    );
+
     const uniqueLeagues = useMemo(() => {
         const leagues = Array.from(new Set(matches.map(m => safeString(m.league)))).sort();
         return ['All', ...leagues];
@@ -181,9 +205,9 @@ function PaidTipsScreen() {
 
     const onRefresh = useCallback(async () => {
         setRefreshing(true);
-        await Promise.all([membership.refresh(), refetchMatches()]);
+        await Promise.all([membership.refresh(), refetchMatches(), loadDateCounts()]);
         setRefreshing(false);
-    }, [membership, refetchMatches]);
+    }, [membership, refetchMatches, loadDateCounts]);
 
     const handleEmailSubmit = async (email: string): Promise<EmailSubmitResult> => {
         if (!deviceId) {
@@ -443,6 +467,7 @@ function PaidTipsScreen() {
                     dates={dates}
                     selectedDate={selectedDate}
                     onSelectDate={(date) => setSelectedDate(date)}
+                    counts={dateCounts}
                 />
             </View>
 

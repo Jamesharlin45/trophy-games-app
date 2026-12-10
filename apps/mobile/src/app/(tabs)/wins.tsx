@@ -10,7 +10,7 @@
 import { View, Text, ScrollView, StyleSheet, RefreshControl, TouchableOpacity } from 'react-native';
 import { CheckCircle2, Trophy, TrendingUp } from 'lucide-react-native';
 import { useState, useCallback, useMemo, useRef } from 'react';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { MatchSectionList } from '../../components/neon/MatchSectionList';
 import { onColor, readableAccent } from '../../components/neon/tokens';
 import { DatePickerStrip } from '../../components/DatePickerStrip';
@@ -125,6 +125,30 @@ function WinsScreen() {
     pendingRef.current = dayMatches.some((match) => resultOf(match) === 'pending');
     const dates = useMemo(() => getDateRange(), []);
 
+    const [dateCounts, setDateCounts] = useState<Record<string, number> | undefined>(undefined);
+
+    const loadDateCounts = useCallback(async () => {
+        const from = dates[0];
+        const to = dates[dates.length - 1];
+        if (!from || !to) {
+            setDateCounts(undefined);
+            return;
+        }
+        setDateCounts(undefined);
+        try {
+            const res = await api.matches.dateCounts(from, to, 'finished', new Date().getTimezoneOffset());
+            setDateCounts(res.counts ?? {});
+        } catch {
+            setDateCounts(undefined);
+        }
+    }, [dates]);
+
+    useFocusEffect(
+        useCallback(() => {
+            void loadDateCounts();
+        }, [loadDateCounts]),
+    );
+
     const filters = useMemo<{ id: TierFilter; label: string }[]>(() => [
         { id: 'all', label: i18n.t('common.all') },
         { id: 'free', label: i18n.t('tierBadge.free') },
@@ -153,11 +177,11 @@ function WinsScreen() {
     const onRefresh = useCallback(async () => {
         setRefreshing(true);
         try {
-            await refetch();
+            await Promise.all([refetch(), loadDateCounts()]);
         } finally {
             setRefreshing(false);
         }
-    }, [refetch]);
+    }, [refetch, loadDateCounts]);
 
     const winsCount = filteredMatches.filter((m) => resultOf(m) === 'win').length;
     const totalCount = filteredMatches.length;
@@ -179,7 +203,7 @@ function WinsScreen() {
                     dates={dates}
                     selectedDate={selectedDate}
                     onSelectDate={(date) => setSelectedDate(date)}
-                    labelOverrides={{ [localDayKey(new Date())]: 'TODAY' }}
+                    counts={dateCounts}
                 />
             </View>
 
