@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import type { MatchRow } from '../lib/db/types';
 import type { SettlementAiClient, SettlementAiRequest, SettlementAiResult } from '../lib/settlement-ai';
 import { createFakeDb } from './helpers/fake-supabase';
@@ -38,6 +38,12 @@ mock.module('../lib/api-football', () => ({
 mock.module('../lib/db/alerts', () => ({
     createAlert: mock(async () => undefined),
 }));
+
+// Bun module mocks are process-global; restore them when this file finishes
+// so later test files observe the real modules.
+afterAll(() => {
+    mock.restore();
+});
 
 const { settlePendingMatches } = await import('../lib/settlement');
 

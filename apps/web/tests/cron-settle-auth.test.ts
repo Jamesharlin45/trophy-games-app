@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 
 const settlePendingMatchesMock = mock(async () => ({
     checked: 0, settled: 0, won: 0, lost: 0, void: 0, needsReview: 0,
@@ -7,6 +7,12 @@ const settlePendingMatchesMock = mock(async () => ({
 
 mock.module('../lib/db/client', () => ({ createDb: () => ({}) }));
 mock.module('../lib/settlement', () => ({ settlePendingMatches: settlePendingMatchesMock }));
+
+// Bun module mocks are process-global; restore them when this file finishes
+// so later test files observe the real modules.
+afterAll(() => {
+    mock.restore();
+});
 
 const { GET } = await import('../app/api/cron/settle/route');
 
