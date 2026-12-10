@@ -92,6 +92,10 @@ export interface SettlementOptions {
     mode?: 'auto' | 'ai';
     /** Shared across a run so the 15-call cap and fatal stop are global. */
     budget?: SettlementAiBudget;
+    /** Test seam: fixture fetcher used by the auto-settle run. Defaults to lib/api-football. */
+    fetchFixtureResults?: typeof fetchFixtureResults;
+    /** Test seam: rate-limit reader used by the auto-settle budget guard. Defaults to lib/api-football. */
+    getRateLimitRemaining?: typeof getRateLimitRemaining;
 }
 
 export interface SettlementFailure {
@@ -496,6 +500,10 @@ export interface AutoSettleOptions {
     budget?: SettlementAiBudget;
     mode?: 'auto' | 'ai';
     force?: boolean;
+    /** Test seam: fixture fetcher used by the auto-settle run. Defaults to lib/api-football. */
+    fetchFixtureResults?: typeof fetchFixtureResults;
+    /** Test seam: rate-limit reader used by the auto-settle budget guard. Defaults to lib/api-football. */
+    getRateLimitRemaining?: typeof getRateLimitRemaining;
 }
 
 export interface AutoSettlePending {
@@ -599,6 +607,8 @@ export async function settlePendingMatches(
             mode: options.mode,
             force: options.force,
             now: options.now,
+            fetchFixtureResults: options.fetchFixtureResults,
+            getRateLimitRemaining: options.getRateLimitRemaining,
         });
         return { ...asSettlementSummary(result, result.checked), ...result };
     }
@@ -615,6 +625,9 @@ async function settlePendingMatchesInternal(args: AutoSettleOptions): Promise<Au
     const maxMatches = Math.max(1, Math.min(500, args.maxMatches ?? 200));
     const dryRun = args.dryRun === true;
     const budget = args.budget ?? createSettlementBudget(15);
+    // Test seams: production callers use the lib/api-football implementations.
+    const fetchResults = args.fetchFixtureResults ?? fetchFixtureResults;
+    const rateRemaining = args.getRateLimitRemaining ?? getRateLimitRemaining;
     // Requirement: never overwrite an admin result.
     const force = false;
 
@@ -688,20 +701,20 @@ async function settlePendingMatchesInternal(args: AutoSettleOptions): Promise<Au
     const fixtureIds = [...idToRows.keys()];
     const fixturesById = new Map<number, Awaited<ReturnType<typeof fetchFixtureResults>>[number]>();
     for (const batch of chunk(fixtureIds, API_FOOTBALL_BATCH_SIZE)) {
-        const remaining = getRateLimitRemaining();
+        const remaining = rateRemaining();
         if (remaining !== null && remaining < BUDGET_MIN_REMAINING) {
             result.budgetStopped = `API-Football budget guard: ${remaining} requests remaining (< ${BUDGET_MIN_REMAINING})`;
             break;
         }
         try {
-            const fixtures = await fetchFixtureResults(batch, 'settlement');
+            const fixtures = await fetchResults(batch, 'settlement');
             result.apiRequestsUsed += 1;
             for (const fixture of fixtures) fixturesById.set(fixture.id, fixture);
         } catch (err) {
             result.apiRequestsUsed += 1;
             result.errors.push(`fixtures ${batch.join('-')}: ${err instanceof Error ? err.message : String(err)}`);
         }
-        const remainingAfter = getRateLimitRemaining();
+        const remainingAfter = rateRemaining();
         if (remainingAfter !== null && remainingAfter < BUDGET_MIN_REMAINING) {
             result.budgetStopped = `API-Football budget guard: ${remainingAfter} requests remaining (< ${BUDGET_MIN_REMAINING})`;
             break;

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import { createFakeDb, type FakeDb } from './helpers/fake-supabase';
 
 async function rejectionMessage(run: () => Promise<unknown>): Promise<string> {
@@ -12,22 +12,41 @@ async function rejectionMessage(run: () => Promise<unknown>): Promise<string> {
 
 let currentDb: FakeDb = createFakeDb();
 const settleMock = mock(async () => ({
-    checked: 0, settled: 0, won: 0, lost: 0, void: 0, needsReview: 0,
-    leftPending: [], apiRequestsUsed: 0, budgetStopped: null, dryRun: false, errors: [],
+    requested: 0,
+    found: 0,
+    checked: 0,
+    settled: 0,
+    skipped: 0,
+    won: 0,
+    lost: 0,
+    void: 0,
+    aiUsed: 0,
+    aiStopped: null,
+    needsReview: 0,
+    leftPending: [],
+    apiRequestsUsed: 0,
+    budgetStopped: null,
+    dryRun: false,
+    errors: [],
+    pending: [],
 }));
 
-mock.module('../lib/db/client', () => ({ createDb: () => currentDb.client }));
-mock.module('../lib/settlement', () => ({ settlePendingMatches: settleMock }));
+// Inject dependencies instead of mocking shared modules: Bun's `mock.module()`
+// registrations are process-global and would leak into other test files. The
+// hub itself stays real (its state lives in the fake db and fetch is stubbed).
+const { createCronSettleHandler } = await import('../lib/cron-settle');
+const {
+    getApiFootballBlockMessage,
+    hubGet,
+    resetApiFootballHubForTests,
+    setApiFootballDisabled,
+} = await import('../lib/api-football-hub');
 
-// Bun module mocks are process-global; restore them when this file finishes
-// so later test files observe the real modules.
-afterAll(() => {
-    mock.restore();
+const GET = createCronSettleHandler({
+    createDb: () => currentDb.client,
+    settlePendingMatches: settleMock as never,
+    getApiFootballBlockMessage,
 });
-
-const { GET } = await import('../app/api/cron/settle/route');
-const { hubGet, resetApiFootballHubForTests, setApiFootballDisabled } =
-    await import('../lib/api-football-hub');
 
 // Kept relative to the real clock so the persisted pause (next 00:00 UTC) is
 // still in the future when the cron route reads state with `new Date()`.

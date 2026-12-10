@@ -1,20 +1,34 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 
 const settlePendingMatchesMock = mock(async () => ({
-    checked: 0, settled: 0, won: 0, lost: 0, void: 0, needsReview: 0,
-    leftPending: [], apiRequestsUsed: 0, budgetStopped: null, dryRun: false, errors: [],
+    requested: 0,
+    found: 0,
+    checked: 0,
+    settled: 0,
+    skipped: 0,
+    won: 0,
+    lost: 0,
+    void: 0,
+    aiUsed: 0,
+    aiStopped: null,
+    needsReview: 0,
+    leftPending: [],
+    apiRequestsUsed: 0,
+    budgetStopped: null,
+    dryRun: false,
+    errors: [],
+    pending: [],
 }));
 
-mock.module('../lib/db/client', () => ({ createDb: () => ({}) }));
-mock.module('../lib/settlement', () => ({ settlePendingMatches: settlePendingMatchesMock }));
+// Inject dependencies instead of mocking shared modules: Bun's `mock.module()`
+// registrations are process-global and would leak into other test files.
+const { createCronSettleHandler } = await import('../lib/cron-settle');
 
-// Bun module mocks are process-global; restore them when this file finishes
-// so later test files observe the real modules.
-afterAll(() => {
-    mock.restore();
+const GET = createCronSettleHandler({
+    createDb: () => ({} as never),
+    settlePendingMatches: settlePendingMatchesMock as never,
+    getApiFootballBlockMessage: async () => null,
 });
-
-const { GET } = await import('../app/api/cron/settle/route');
 
 describe('GET /api/cron/settle auth', () => {
     beforeEach(() => {
