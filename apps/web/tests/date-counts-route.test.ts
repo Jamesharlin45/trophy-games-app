@@ -6,30 +6,21 @@ let rateLimitOk = true;
 
 const getPublishedFinishedMatchesMock = mock(async () => []);
 
-const dbClientMock = () => ({ createDb: () => currentDb.client });
-const dbMatchesMock = () => ({ getPublishedFinishedMatches: getPublishedFinishedMatchesMock });
-const emailMock = () => ({ triggerDueEmailsIfDue: () => {} });
-const adminAuthMock = () => ({ clientIp: () => '127.0.0.1' });
-const publicApiMock = () => ({
+const { createDateCountsHandler } = await import('../lib/date-counts');
+
+// Inject dependencies instead of mocking shared modules: Bun's `mock.module()`
+// registrations are process-global and would leak into other test files.
+const GET = createDateCountsHandler({
+    createDb: () => currentDb.client,
+    getPublishedFinishedMatches: getPublishedFinishedMatchesMock,
+    triggerDueEmailsIfDue: () => {},
+    clientIp: () => '127.0.0.1',
     consumeRateLimit: async () => rateLimitOk,
     hashValue: async (v: string) => `hash:${v}`,
     isLockdownEnabled: () => false,
     lockdownResponse: () => new Response(JSON.stringify({ error: 'locked' }), { status: 503 }),
     rateLimitedResponse: () => new Response(JSON.stringify({ error: 'Rate limited' }), { status: 429 }),
 });
-
-mock.module('../lib/db/client', dbClientMock);
-mock.module('@/lib/db/client', dbClientMock);
-mock.module('../lib/db/matches', dbMatchesMock);
-mock.module('@/lib/db/matches', dbMatchesMock);
-mock.module('../lib/email-opportunistic', emailMock);
-mock.module('@/lib/email-opportunistic', emailMock);
-mock.module('../lib/admin-auth', adminAuthMock);
-mock.module('@/lib/admin-auth', adminAuthMock);
-mock.module('../lib/public-api', publicApiMock);
-mock.module('@/lib/public-api', publicApiMock);
-
-const { GET } = await import('../app/api/app/matches/date-counts/route');
 
 function req(params: Record<string, string>): Request {
     const url = new URL('http://localhost/api/app/matches/date-counts');
