@@ -8,7 +8,7 @@ import { RequestSentDialog } from '../../components/RequestSentDialog';
 import { SkeletonList } from '../../components/Skeleton';
 import { NeonButton } from '../../components/neon/NeonButton';
 import { PlanCard } from '../../components/neon/PlanCard';
-import { readableAccent } from '../../components/neon/tokens';
+import { onColor, readableAccent } from '../../components/neon/tokens';
 import { useTheme } from '../../context/ThemeContext';
 import type { ThemeColors } from '../../theme/colors';
 import { useUser } from '../../context/UserContext';
@@ -327,9 +327,9 @@ function VIPTipsScreen() {
                     keyboardShouldPersistTaps='handled'
                     showsVerticalScrollIndicator={false}
                 >
-                    <View style={[styles.gateBadge, { backgroundColor: themeColors.accent }]}>
-                        <Crown size={18} color={themeColors.accentText} />
-                        <Text style={styles.gateBadgeText}>{i18n.t('vip.gateBadge')}</Text>
+                    <View style={[styles.gateBadge, { backgroundColor: themeColors.gold }]}>
+                        <Crown size={14} color={onColor(themeColors.gold)} />
+                        <Text style={[styles.gateBadgeText, { color: onColor(themeColors.gold) }]}>{i18n.t('vip.gateBadge')}</Text>
                     </View>
 
                     <Text style={[styles.gateTitle, { color: themeColors.text }]}>{i18n.t('vip.title')}</Text>
@@ -529,6 +529,7 @@ function VIPTipsScreen() {
                 <MatchSectionList
                     matches={filteredMatches}
                     access={{ paid: false, vip: memberStatus === 'active' }}
+                    selectedDate={selectedDate}
                     style={styles.content}
                     contentContainerStyle={styles.scrollContent}
                     refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accent} colors={[accent]} />}
@@ -559,31 +560,31 @@ function getStyles(themeColors: ThemeColors) {
     container: { flex: 1 },
 
     gateContainer: {
-        padding: 28,
-        paddingTop: 48,
+        padding: 16,
+        paddingTop: 24,
         alignItems: 'center',
-        gap: 16,
-        paddingBottom: 100,
+        gap: 12,
+        paddingBottom: 80,
     },
     gateBadge: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6,
-        paddingHorizontal: 14,
-        paddingVertical: 7,
-        borderRadius: 20,
-        marginBottom: 4,
+        gap: 5,
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 12,
+        marginBottom: 2,
     },
-    gateBadgeText: { ...typography.gateBadge, color: themeColors.accentText },
-    gateTitle: { ...typography.gateTitle },
-    gateSubtitle: { ...typography.gateSubtitle, textAlign: 'center', paddingHorizontal: 16 },
-    featureRow: { flexDirection: 'row', alignItems: 'center', gap: 10, alignSelf: 'flex-start', width: '100%', paddingHorizontal: 8 },
-    featureText: { ...typography.featureText },
+    gateBadgeText: { ...typography.gateBadge, color: onColor(themeColors.gold) },
+    gateTitle: { ...typography.gateTitle, fontSize: 22, lineHeight: 28 },
+    gateSubtitle: { ...typography.gateSubtitle, fontSize: 13, lineHeight: 18, textAlign: 'center', paddingHorizontal: 8 },
+    featureRow: { flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start', width: '100%', paddingHorizontal: 4 },
+    featureText: { ...typography.featureText, fontSize: 12, lineHeight: 16 },
     primaryBtn: {
-        borderRadius: 16,
+        borderRadius: 12,
         width: '100%',
-        marginTop: 8,
-        minHeight: 52,
+        marginTop: 4,
+        minHeight: 44,
     },
     tokenActionBtn: {
         flex: 1,
@@ -594,54 +595,56 @@ function getStyles(themeColors: ThemeColors) {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 8,
-        paddingVertical: 13,
-        borderRadius: 14,
+        gap: 6,
+        paddingVertical: 10,
+        borderRadius: 12,
         width: '100%',
         borderWidth: 1,
-        minHeight: 48,
+        minHeight: 44,
     },
     secondaryBtnText: { ...typography.secondaryBtn },
     pendingCard: {
         width: '100%',
-        padding: 20,
-        borderRadius: 18,
+        padding: 14,
+        borderRadius: 14,
         alignItems: 'center',
-        gap: 10,
+        gap: 8,
         borderWidth: 1,
         borderStyle: 'dashed',
     },
-    pendingTitle: { ...typography.pendingTitle },
-    pendingText: { ...typography.pendingText, textAlign: 'center' },
+    pendingTitle: { ...typography.pendingTitle, fontSize: 14 },
+    pendingText: { ...typography.pendingText, fontSize: 12, lineHeight: 16, textAlign: 'center' },
     tokenInputCard: {
         width: '100%',
-        padding: 20,
-        borderRadius: 18,
+        padding: 14,
+        borderRadius: 14,
         borderWidth: 1,
-        gap: 12,
+        gap: 10,
     },
     tokenInputLabel: { ...typography.tokenLabel },
     tokenInput: {
         borderWidth: 1,
-        borderRadius: 12,
-        paddingHorizontal: 14,
-        paddingVertical: 12,
+        borderRadius: 10,
+        paddingHorizontal: 12,
+        paddingVertical: 10,
         ...typography.tokenInput,
+        fontSize: 14,
     },
-    tokenBtnRow: { flexDirection: 'row', gap: 10 },
-    tokenRow: { flexDirection: 'row', gap: 10 },
+    tokenBtnRow: { flexDirection: 'row', gap: 8 },
+    tokenRow: { flexDirection: 'row', gap: 8 },
     telegramBtn: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
         gap: 6,
-        paddingHorizontal: 12,
-        paddingVertical: 13,
-        borderRadius: 14,
+        paddingHorizontal: 10,
+        paddingVertical: 10,
+        borderRadius: 12,
         borderWidth: 1,
+        minHeight: 44,
     },
     telegramText: { ...typography.secondaryBtn },
-    cancelBtn: { paddingHorizontal: 16, paddingVertical: 14, borderRadius: 12, justifyContent: 'center', minHeight: 48 },
+    cancelBtn: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, justifyContent: 'center', minHeight: 44 },
     cancelBtnText: { ...typography.cancelBtn },
 
     // Active member screen
@@ -650,19 +653,19 @@ function getStyles(themeColors: ThemeColors) {
         alignItems: 'center',
         justifyContent: 'center',
         gap: 6,
-        paddingHorizontal: 16,
-        paddingVertical: 8,
+        paddingHorizontal: 12,
+        paddingVertical: 5,
         borderBottomWidth: 1,
     },
     activeBannerText: { ...typography.sectionLabel },
     calendarStrip: { borderBottomWidth: 1, paddingBottom: 2 },
-    filterSection: { paddingHorizontal: 14, paddingTop: 8 },
+    filterSection: { paddingHorizontal: 12, paddingTop: 6 },
     leaguesScroll: { paddingVertical: 4, gap: 8 },
-    leagueChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12, borderWidth: 1, borderColor: themeColors.border },
+    leagueChip: { paddingHorizontal: 12, minHeight: 32, justifyContent: 'center', borderRadius: 12, borderWidth: 1, borderColor: themeColors.border },
     leagueChipText: { ...typography.chipText },
     content: { flex: 1 },
-    scrollContent: { padding: 14, paddingTop: 14, paddingBottom: 40 },
-    sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14, marginTop: 6 },
+    scrollContent: { padding: 12, paddingTop: 12, paddingBottom: 40 },
+    sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12, marginTop: 4 },
     sectionTitle: { ...typography.sectionTitle },
     skeletonList: { padding: 8, width: '100%' },
     loadingContainer: { paddingVertical: 60, alignItems: 'center' },

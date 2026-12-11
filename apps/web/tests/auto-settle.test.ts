@@ -1,8 +1,8 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import type { MatchRow } from '../lib/db/types';
 import type { SettlementAiClient, SettlementAiRequest, SettlementAiResult } from '../lib/settlement-ai';
+import type { AutoSettleOptions } from '../lib/settlement';
 import { createFakeDb } from './helpers/fake-supabase';
-import { ApiFootballError } from '../lib/api-football-key';
 
 type FixtureResult = {
     id: number;
@@ -20,30 +20,13 @@ let remainingBudget: number | null = 100;
 const fetchFixtureResultsMock = mock(async (_ids: number[]) => fixtureResults);
 const getRateLimitRemainingMock = mock(() => remainingBudget);
 
-// Keep every api-football export present: bun's mock.module is process-global,
-// so an incomplete mock breaks unrelated test files when test order changes.
-mock.module('../lib/api-football', () => ({
-    ApiFootballError,
-    getApiFootballKey: () => 'test-key',
-    fetchFixtureResults: fetchFixtureResultsMock,
-    getRateLimitRemaining: getRateLimitRemainingMock,
-    fetchFixtures: mock(async (_date: string) => []),
-    fetchFixturesDetailed: mock(async (_date: string) => ({ fixtures: [], rateLimitRemaining: null })),
-    searchTeamLogo: mock(async (_name: string) => null),
-    extractApiFootballErrors: () => [] as string[],
-    readApiFootballResponse: mock(async () => ({})),
-    TEAM_SEARCH_MIN_REMAINING: 15,
-}));
-
-mock.module('../lib/db/alerts', () => ({
-    createAlert: mock(async () => undefined),
-}));
-
-// Bun module mocks are process-global; restore them when this file finishes
-// so later test files observe the real modules.
-afterAll(() => {
-    mock.restore();
-});
+// Test seams replace the api-football client per call: Bun's mock.module()
+// registrations are process-global and leak into other test files, so the
+// auto-settle pipeline takes its fetchers as options instead.
+const seams = {
+    fetchFixtureResults: fetchFixtureResultsMock as unknown as AutoSettleOptions['fetchFixtureResults'],
+    getRateLimitRemaining: getRateLimitRemainingMock as unknown as AutoSettleOptions['getRateLimitRemaining'],
+};
 
 const { settlePendingMatches } = await import('../lib/settlement');
 
@@ -112,7 +95,7 @@ describe('auto settlePendingMatches', () => {
         const fake = createFakeDb({ matches: [eligible, tooSoon, noPick, noExternal, hasResult, unassigned, needsReview, adminSettled] });
         fixtureResults = [{ id: 101, status: 'FT', homeScore: 2, awayScore: 1, htHomeScore: 1, htAwayScore: 0, finalHomeScore: 2, finalAwayScore: 1 }];
 
-        const result = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50 });
+        const result = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50, ...seams });
 
         expect(result.checked).toBe(1);
         expect(result.settled).toBe(1);
@@ -139,7 +122,7 @@ describe('auto settlePendingMatches', () => {
         const fake = createFakeDb({ matches });
         fixtureResults = fixtures;
 
-        const result = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50 });
+        const result = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50, ...seams });
 
         expect(fetchFixtureResultsMock.mock.calls.length).toBe(2);
         expect(fetchFixtureResultsMock.mock.calls[0][0]).toHaveLength(20);
@@ -157,7 +140,7 @@ describe('auto settlePendingMatches', () => {
         remainingBudget = 14;
         fixtureResults = [{ id: 201, status: 'FT', homeScore: 1, awayScore: 0, htHomeScore: 1, htAwayScore: 0, finalHomeScore: 1, finalAwayScore: 0 }];
 
-        const result = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50 });
+        const result = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50, ...seams });
 
         expect(result.settled).toBe(0);
         expect(result.apiRequestsUsed).toBe(0);
@@ -172,11 +155,11 @@ describe('auto settlePendingMatches', () => {
         const fake = createFakeDb({ matches: [match] });
         fixtureResults = [{ id: 301, status: 'FT', homeScore: 2, awayScore: 0, htHomeScore: 1, htAwayScore: 0, finalHomeScore: 2, finalAwayScore: 0 }];
 
-        const first = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50 });
+        const first = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50, ...seams });
         expect(first.settled).toBe(1);
 
         // Second run: row already has result, so selection should skip it.
-        const second = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50 });
+        const second = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50, ...seams });
         expect(second.settled).toBe(0);
         expect(second.checked).toBe(0);
 
@@ -190,7 +173,7 @@ describe('auto settlePendingMatches', () => {
         const fake = createFakeDb({ matches: [adminWin] });
         fixtureResults = [{ id: 401, status: 'FT', homeScore: 0, awayScore: 3, htHomeScore: 0, htAwayScore: 1, finalHomeScore: 0, finalAwayScore: 3 }];
 
-        const result = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50, matchIds: ['1'] });
+        const result = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50, ...seams, matchIds: ['1'] });
 
         expect(result.settled).toBe(0);
         const stored = fake.rows('matches')[0] as MatchRow & Record<string, unknown>;
@@ -214,7 +197,7 @@ describe('auto settlePendingMatches', () => {
             finalAwayScore: null,
         }));
 
-        const result = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50 });
+        const result = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50, ...seams });
 
         expect(result.settled).toBe(statuses.length);
         expect(result.void).toBe(statuses.length);
@@ -239,7 +222,7 @@ describe('auto settlePendingMatches', () => {
         ];
         const ai = stubAi({ outcome: 'won', reason: 'AI settled.', model: 'test-model' });
 
-        const result = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50, aiClient: ai });
+        const result = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50, ...seams, aiClient: ai });
 
         expect(result.settled).toBe(2);
         expect(ai.calls).toHaveLength(1);
@@ -255,7 +238,7 @@ describe('auto settlePendingMatches', () => {
         const fake = createFakeDb({ matches: [match] });
         fixtureResults = [{ id: 701, status: 'NS', homeScore: null, awayScore: null, htHomeScore: null, htAwayScore: null, finalHomeScore: null, finalAwayScore: null }];
 
-        const result = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50 });
+        const result = await settlePendingMatches({ db: fake.client, now: NOW, maxMatches: 50, ...seams });
 
         expect(result.settled).toBe(0);
         expect(result.needsReview).toBe(1);

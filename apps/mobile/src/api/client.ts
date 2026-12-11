@@ -88,6 +88,10 @@ export interface HistoryResponse {
     strikeRate: number;
     /** Strike rate (percentage) for the last 30 days, from the server. */
     strikeRate30d: number;
+    /** Wins in the last 30 days; absent on older deployments. */
+    wins30d?: number;
+    /** Losses in the last 30 days; absent on older deployments. */
+    losses30d?: number;
 }
 
 export interface ApiUser {

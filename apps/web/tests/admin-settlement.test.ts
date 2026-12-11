@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it, mock } from 'bun:test';
+import { describe, expect, it, mock } from 'bun:test';
 import {
     SettlementAiFatalError,
     type SettlementAiClient,
@@ -6,9 +6,8 @@ import {
     type SettlementAiResult,
 } from '../lib/settlement-ai';
 import type { MatchRow } from '../lib/db/types';
-import type { SettlementDecision } from '../lib/settlement';
+import type { SettlementDecision, SettlementOptions } from '../lib/settlement';
 import { createFakeDb } from './helpers/fake-supabase';
-import { ApiFootballError } from '../lib/api-football-key';
 
 type FixtureResult = {
     id: number;
@@ -24,26 +23,15 @@ type FixtureResult = {
 let fixtureResults: FixtureResult[] = [];
 let remainingBudget: number | null = 100;
 
-// Keep every api-football export present: bun's mock.module is process-global,
-// so an incomplete mock breaks unrelated test files when test order changes.
-mock.module('../lib/api-football', () => ({
-    ApiFootballError,
-    getApiFootballKey: () => 'test-key',
-    fetchFixtureResults: mock(async (_ids: number[]) => fixtureResults),
-    getRateLimitRemaining: mock(() => remainingBudget),
-    fetchFixtures: mock(async (_date: string) => []),
-    fetchFixturesDetailed: mock(async (_date: string) => ({ fixtures: [], rateLimitRemaining: null })),
-    searchTeamLogo: mock(async (_name: string) => null),
-    extractApiFootballErrors: () => [] as string[],
-    readApiFootballResponse: mock(async () => ({})),
-    TEAM_SEARCH_MIN_REMAINING: 15,
-}));
-
-// Bun module mocks are process-global; restore them when this file finishes
-// so later test files observe the real modules.
-afterAll(() => {
-    mock.restore();
-});
+// Test seams replace the api-football client per call: Bun's mock.module()
+// registrations are process-global and leak into other test files, so the
+// auto-settle pipeline takes its fetchers as options instead.
+const fetchFixtureResultsMock = mock(async (_ids: number[]) => fixtureResults);
+const getRateLimitRemainingMock = mock(() => remainingBudget);
+const seams: SettlementOptions = {
+    fetchFixtureResults: fetchFixtureResultsMock as unknown as SettlementOptions['fetchFixtureResults'],
+    getRateLimitRemaining: getRateLimitRemainingMock as unknown as SettlementOptions['getRateLimitRemaining'],
+};
 
 const {
     createSettlementBudget,
@@ -340,7 +328,7 @@ describe('settlePendingMatches (legacy compatibility)', () => {
             ],
         });
 
-        const summary = await settlePendingMatches(fake.client, { aiClient: null }, 50);
+        const summary = await settlePendingMatches(fake.client, { ...seams, aiClient: null }, 50);
 
         expect(summary.found).toBe(2);
         expect(summary.settled).toBe(2);
@@ -357,7 +345,7 @@ describe('settlePendingMatches (legacy compatibility)', () => {
         const fake = createFakeDb({
             matches: [row({ id: 'p6', external_id: 'af-106', tier: 'vip', result: 'win', settled_by: 'admin', kickoff: '2026-01-01T12:00:00.000Z' })],
         });
-        const summary = await settlePendingMatches(fake.client, { useAi: false }, 50);
+        const summary = await settlePendingMatches(fake.client, { ...seams, useAi: false }, 50);
         expect(summary.found).toBe(0);
         expect(summary.settled).toBe(0);
     });

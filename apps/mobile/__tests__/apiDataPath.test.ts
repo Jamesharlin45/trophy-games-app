@@ -169,7 +169,10 @@ describe('mobile web API data path', () => {
         expect(route).toContain("searchParams.get('tz')");
         expect(route).toContain('getPublishedFinishedMatches');
         expect(route).toContain('result: historyResult(m)');
-        expect(route).toContain('strikeRateOf(dateMatches)');
+        expect(route).toContain('summarizeHistoryResults(dateMatches.map(historyResult))');
+        // 30-day win/loss counts ride on the same helper, backwards compatible.
+        expect(route).toContain('wins30d: recentStats.wins');
+        expect(route).toContain('losses30d: recentStats.losses');
 
         const db = fs.readFileSync(path.join(ROOT, 'apps/web/lib/db/matches.ts'), 'utf8');
         expect(db).toContain('matchType: row.tier ?? undefined');

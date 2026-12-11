@@ -75,14 +75,14 @@ export function TierBadge({ tier, locked = false, style }: TierBadgeProps) {
         >
             {TierIcon ? (
                 <TierIcon
-                    size={11}
+                    size={10}
                     color={labelColor}
                     testID={`tier-icon-${spec.iconName}`}
                 />
             ) : null}
             <Text style={[styles.label, { color: labelColor }]}>{label}</Text>
             {locked ? (
-                <Lock size={11} color={labelColor} testID="tier-lock-icon" />
+                <Lock size={10} color={labelColor} testID="tier-lock-icon" />
             ) : null}
         </View>
     );
@@ -94,18 +94,18 @@ function getStyles(themeColors: ThemeColors) {
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: 4,
-            minHeight: 24,
-            paddingHorizontal: 8,
-            borderRadius: 12,
+            gap: 3,
+            minHeight: 20,
+            paddingHorizontal: 7,
+            borderRadius: 10,
             borderWidth: 1,
             alignSelf: 'flex-start',
             borderColor: themeColors.border,
         },
         label: {
-            fontSize: 10,
+            fontSize: 9,
             fontWeight: '700',
-            letterSpacing: 0.4,
+            letterSpacing: 0.3,
         },
     });
 }

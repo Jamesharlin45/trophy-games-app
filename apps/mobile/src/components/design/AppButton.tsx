@@ -38,7 +38,7 @@ export function AppButton({
     disabled = false,
     loading = false,
     Icon,
-    iconSize = 16,
+    iconSize = 15,
     color,
     radius,
     style,
@@ -74,7 +74,7 @@ export function AppButton({
                 style={[
                     styles.press,
                     {
-                        borderRadius: radius ?? 18,
+                        borderRadius: radius ?? 14,
                         backgroundColor: isPrimary || variant === 'outline' ? fill : themeColors.glass,
                         ...(variant === 'primary' ? {} : { borderColor: fill }),
                     },
@@ -101,9 +101,9 @@ function getStyles() {
         wrap: { alignSelf: 'stretch' },
         press: {
             flexGrow: 1,
-            minHeight: 52,
+            minHeight: 48,
             borderWidth: 1,
-            borderRadius: 18,
+            borderRadius: 14,
             overflow: 'hidden',
             flexDirection: 'row',
             alignItems: 'center',
@@ -112,9 +112,9 @@ function getStyles() {
             gap: 8,
         },
         label: {
-            fontSize: 13,
+            fontSize: 14,
             fontWeight: '600',
-            letterSpacing: 0.4,
+            letterSpacing: 0.3,
         },
         disabledWrap: { opacity: 0.6 },
         disabled: { opacity: 0.55 },

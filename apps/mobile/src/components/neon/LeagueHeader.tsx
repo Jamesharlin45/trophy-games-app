@@ -1,13 +1,13 @@
 /**
- * LeagueHeader — sticky section header for grouped match lists.
- * League logo (22px), full league name (small secondary), country, and a
- * match count on the right. Opaque tokens; neutral border underline.
+ * LeagueHeader — compact 36px sticky section header for grouped match lists.
+ * League logo (20px) + name (14px bold) and a count pill on the right.
  */
 
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import type { ThemeColors } from '../../theme/colors';
 import { Pill } from '../design/Pill';
+import { controlHeights, spacing, typeScale } from '../../theme/scales';
 
 export interface LeagueHeaderProps {
     league: string;
@@ -16,26 +16,23 @@ export interface LeagueHeaderProps {
     count: number;
 }
 
-export function LeagueHeader({ league, country, logo, count }: LeagueHeaderProps) {
+export function LeagueHeader({ league, logo, count }: LeagueHeaderProps) {
     const { themeColors } = useTheme();
     const styles = getStyles(themeColors);
 
     return (
-        <View style={styles.header}>
+        <View
+            style={styles.header}
+            testID="league-header"
+            accessibilityLabel={league}
+        >
             {logo ? (
                 <Image source={{ uri: logo }} style={styles.logo} resizeMode="contain" />
             ) : null}
 
-            <View style={styles.copy}>
-                <Text style={[styles.name, { color: themeColors.onSurface }]} numberOfLines={2}>
-                    {league}
-                </Text>
-                {country ? (
-                    <Text style={[styles.country, { color: themeColors.textSecondary }]} numberOfLines={1}>
-                        {country}
-                    </Text>
-                ) : null}
-            </View>
+            <Text style={[styles.name, { color: themeColors.onSurface }]} numberOfLines={1}>
+                {league}
+            </Text>
 
             <Pill label={String(count)} tone="neutral" style={styles.count} />
         </View>
@@ -45,38 +42,26 @@ export function LeagueHeader({ league, country, logo, count }: LeagueHeaderProps
 function getStyles(themeColors: ThemeColors) {
     return StyleSheet.create({
         header: {
-            minHeight: 56,
+            height: controlHeights.leagueHeader,
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 10,
-            paddingHorizontal: 16,
-            paddingVertical: 10,
-            backgroundColor: themeColors.surfaceAlt,
-            borderBottomWidth: 1,
-            borderBottomColor: themeColors.border,
+            gap: spacing.sm,
+            paddingHorizontal: spacing.md,
+            backgroundColor: themeColors.background,
         },
         logo: {
-            width: 22,
-            height: 22,
+            width: 20,
+            height: 20,
             borderRadius: 6,
         },
-        copy: {
+        name: {
             flex: 1,
             minWidth: 0,
-            gap: 2,
-        },
-        name: {
-            fontSize: 15,
+            fontSize: typeScale.base,
             fontWeight: '700',
-            lineHeight: 18,
-        },
-        country: {
-            fontSize: 11,
-            fontWeight: '600',
-            lineHeight: 14,
         },
         count: {
-            minWidth: 30,
+            minWidth: 28,
         },
     });
 }

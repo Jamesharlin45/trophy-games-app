@@ -18,11 +18,9 @@ import {
 } from 'lucide-react-native';
 import type { LucideIcon } from 'lucide-react-native';
 import { useTheme } from '../../context/ThemeContext';
-import type { ThemeColors } from '../../theme/colors';
 import { typography } from '../../theme/typography';
 import type { ProductSubscription } from '../../hooks/useIap';
 import { AppButton } from '../design/AppButton';
-import { readableAccent } from './tokens';
 import i18n from '../../locales';
 
 export type MembershipTier = 'vip' | 'paid';
@@ -69,8 +67,9 @@ export function PlanCard({
     billingError,
 }: PlanCardProps) {
     const { themeColors } = useTheme();
-    const styles = getStyles(themeColors);
-    const accent = readableAccent(themeColors);
+    const styles = getStyles();
+    // VIP / Premium plan elements use the brand gold, independent of accent.
+    const accent = themeColors.gold;
     const Icon: LucideIcon = tier === 'vip' ? Crown : Trophy;
     const price = priceOf(product);
     const subscribed = status !== 'none' && status !== 'rejected' && status !== 'loading' && isActiveProduct;
@@ -79,7 +78,7 @@ export function PlanCard({
         if (isLoading) return null;
         if (subscribed) {
             return (
-                <View style={[styles.badge, { backgroundColor: themeColors.glass, borderColor: themeColors.accent }]}>
+                <View style={[styles.badge, { backgroundColor: themeColors.glass, borderColor: themeColors.gold }]}>
                     <ShoppingCart size={10} color={accent} />
                     <Text style={[styles.badgeText, { color: accent }]}>{i18n.t('market.statusSubscribed')}</Text>
                 </View>
@@ -155,7 +154,7 @@ export function PlanCard({
         }
 
         return (
-            <View style={[styles.stateRow, { backgroundColor: themeColors.glass, borderColor: themeColors.accent }]}>
+            <View style={[styles.stateRow, { backgroundColor: themeColors.glass, borderColor: themeColors.gold }]}>
                 <CheckCircle2 size={16} color={accent} />
                 <Text style={[styles.stateText, { color: accent }]}>
                     {i18n.t('market.accessActive')}
@@ -170,7 +169,7 @@ export function PlanCard({
                 styles.card,
                 {
                     backgroundColor: themeColors.surface,
-                    borderColor: isActiveProduct ? themeColors.accent : themeColors.border,
+                    borderColor: isActiveProduct ? themeColors.gold : themeColors.border,
                     borderWidth: isActiveProduct ? 2 : 1,
                 },
             ]}
@@ -178,7 +177,7 @@ export function PlanCard({
             <View style={styles.top}>
                 <View style={styles.header}>
                     <View style={[styles.iconWrap, { backgroundColor: themeColors.glass, borderColor: themeColors.border }]}>
-                        <Icon size={22} color={accent} strokeWidth={2.2} />
+                        <Icon size={18} color={accent} strokeWidth={2.2} />
                     </View>
                     <View style={styles.copy}>
                         <Text style={[styles.title, { color: themeColors.text }]}>{title}</Text>
@@ -218,18 +217,13 @@ export function PlanCard({
     );
 }
 
-function getStyles(themeColors: ThemeColors) {
+function getStyles() {
     return StyleSheet.create({
         card: {
             width: '100%',
-            borderRadius: 20,
-            padding: 18,
-            gap: 14,
-            shadowColor: themeColors.shadow,
-            shadowOpacity: 0.2,
-            shadowRadius: 10,
-            shadowOffset: { width: 0, height: 2 },
-            elevation: 3,
+            borderRadius: 14,
+            padding: 14,
+            gap: 10,
         },
         top: {
             flexDirection: 'row',
@@ -237,18 +231,18 @@ function getStyles(themeColors: ThemeColors) {
             justifyContent: 'space-between',
             gap: 8,
         },
-        header: { flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 },
+        header: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
         iconWrap: {
-            width: 44,
-            height: 44,
-            borderRadius: 14,
+            width: 36,
+            height: 36,
+            borderRadius: 10,
             alignItems: 'center',
             justifyContent: 'center',
             borderWidth: 1,
         },
         copy: { flex: 1, minWidth: 0 },
-        title: { ...typography.planTitle },
-        subtitle: { ...typography.body, marginTop: 2 },
+        title: { ...typography.planTitle, fontSize: 16 },
+        subtitle: { ...typography.body, fontSize: 12, marginTop: 2 },
         badge: {
             flexDirection: 'row',
             alignItems: 'center',
@@ -259,9 +253,9 @@ function getStyles(themeColors: ThemeColors) {
             borderWidth: 1,
         },
         badgeText: { ...typography.statusText },
-        features: { gap: 8 },
+        features: { gap: 6 },
         feature: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-        featureText: { ...typography.body, flex: 1 },
+        featureText: { ...typography.body, fontSize: 12, flex: 1 },
         savings: {
             flexDirection: 'row',
             alignItems: 'center',

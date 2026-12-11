@@ -7,6 +7,7 @@ import { getPublishedFinishedMatches, toAppResult } from '@/lib/db/matches';
 import type { DbMatch } from '@/lib/db/types';
 import { maybeSyncResultsAfter } from '@/lib/sync-results';
 import { enforceMatchesTierAccess, tierAccessHeaders } from '@/lib/tier-access';
+import { summarizeHistoryResults } from '@/lib/history-stats';
 import {
     localDayOf,
     parseTimezoneOffset,
@@ -22,19 +23,6 @@ export const maxDuration = 30;
  * excludeVoid, so they never appear here. */
 function historyResult(match: DbMatch) {
     return toAppResult(match.result);
-}
-
-/** Strike rate = won / (won + lost); void and pending are excluded. */
-function strikeRateOf(matches: DbMatch[]): number {
-    let won = 0;
-    let lost = 0;
-    for (const match of matches) {
-        const result = historyResult(match);
-        if (result === 'win') won += 1;
-        else if (result === 'lose') lost += 1;
-    }
-    const denominator = won + lost;
-    return denominator > 0 ? Math.round((won / denominator) * 100) : 0;
 }
 
 function addDaysUtc(iso: string, days: number): string {
@@ -83,10 +71,14 @@ export async function GET(request: Request) {
             return day !== null && day >= since30 && day <= date;
         });
         const gatedDate = await enforceMatchesTierAccess(db, request, dateMatches.map((m) => ({ ...m, result: historyResult(m) })));
+        const dateStats = summarizeHistoryResults(dateMatches.map(historyResult));
+        const recentStats = summarizeHistoryResults(recentMatches.map(historyResult));
         const res = NextResponse.json({
             matches: gatedDate.matches,
-            strikeRate: strikeRateOf(dateMatches),
-            strikeRate30d: strikeRateOf(recentMatches),
+            strikeRate: dateStats.strikeRate,
+            strikeRate30d: recentStats.strikeRate,
+            wins30d: recentStats.wins,
+            losses30d: recentStats.losses,
         });
         if (gatedDate.enforced) {
             const headers = tierAccessHeaders();

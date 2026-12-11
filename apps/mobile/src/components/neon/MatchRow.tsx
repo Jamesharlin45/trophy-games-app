@@ -1,21 +1,21 @@
 /**
- * MatchRow — one match inside a Card.
+ * MatchRow — one compact 64px match row inside a Card.
  *
- * Reference layout (layout inspiration only):
- *  - Left: time column — time bold + date small.
- *  - League as a small secondary label above the two team lines.
- *  - Two team lines: crest (24px) + bold full team name.
- *  - Small odds line (1 3.15  X 3.82  2 2.22) when odds exist.
- *  - Right: locked rows show a lock icon plus one small line, never a big button.
- *  - Finished matches: large score with FT + result badge.
+ * Layout:
+ *  - Left 48px time column: kickoff time (+ date only when it differs from the
+ *    selected day) or the final/live score.
+ *  - Two team lines, each with a 24px crest and a 14px semibold name.
+ *  - Right: the 10px tier pill and a chevron.
+ *  - A 3px accent line in the tier colour runs down the left edge.
  *
- * History rule: finished matches show the pick/reasoning/sources
- * for every tier (no "Unlock" text on finished matches).
+ * The league name is never repeated inside a row (the LeagueHeader shows it),
+ * and there is no odds/lock line — finished rows show their result badge in the
+ * caller-provided footer (Analysis).
  */
 
 import { StyleSheet, Text, View } from 'react-native';
 import type { ReactNode } from 'react';
-import { ChevronRight, Lock } from 'lucide-react-native';
+import { ChevronRight } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { TeamCrest } from '../TeamCrest';
 import { PressScale } from '../PressScale';
@@ -23,17 +23,18 @@ import { useTheme } from '../../context/ThemeContext';
 import type { ThemeColors } from '../../theme/colors';
 import type { ApiMatch } from '../../api/client';
 import i18n from '../../locales';
+import { localDayKey } from '../../utils/dates';
 import { Card } from '../design/Card';
-import { Badge } from '../design/Badge';
 import { TierBadge, isTierLocked, tierBadgeFor } from '../TierBadge';
-import { isMaskedPrediction } from '../../utils/matchData';
-import { withAlpha } from './tokens';
+import { radius, spacing, typeScale } from '../../theme/scales';
 
 export interface MatchRowProps {
     match: ApiMatch;
     access: { paid: boolean; vip: boolean };
     /** Optional extra content under the row (result badge + pick line). */
     footer?: ReactNode;
+    /** The day the list is showing; hides the per-row date when it matches. */
+    selectedDate?: string;
     /** Analysis uses this to mask locked finished tips (History rule elsewhere). */
     lockFinished?: boolean;
     onOpen?: (match: ApiMatch) => void;
@@ -57,28 +58,17 @@ function isPostponedStatus(status?: string): boolean {
     return status === 'PST' || status?.toLowerCase().includes('postpon') === true;
 }
 
-/** Time bold in the left column + the date small beneath it. */
-function timeLabel(match: ApiMatch): { time: string; date: string } {
+function kickoffParts(match: ApiMatch): { time: string; date: string; dayKey: string } {
     const kickoff = new Date(match.timestamp);
-    if (Number.isNaN(kickoff.getTime())) return { time: '—', date: '' };
+    if (Number.isNaN(kickoff.getTime())) return { time: '—', date: '', dayKey: '' };
     return {
         time: kickoff.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         date: kickoff.toLocaleDateString([], { month: 'short', day: '2-digit' }),
+        dayKey: localDayKey(kickoff),
     };
 }
 
-/** Odds pairs for the small odds line, from the pre-match odds. */
-function oddsLine(match: ApiMatch): { label: string; value: string }[] {
-    const odds = match.odds;
-    const pairs: { label: string; value: string }[] = [];
-    if (!odds) return pairs;
-    if (odds.home) pairs.push({ label: '1', value: String(odds.home) });
-    if (odds.draw) pairs.push({ label: 'X', value: String(odds.draw) });
-    if (odds.away) pairs.push({ label: '2', value: String(odds.away) });
-    return pairs;
-}
-
-export function MatchRow({ match, access, footer, lockFinished = false, onOpen }: MatchRowProps) {
+export function MatchRow({ match, access, footer, selectedDate, onOpen }: MatchRowProps) {
     const router = useRouter();
     const { themeColors } = useTheme();
     const styles = getStyles(themeColors);
@@ -100,109 +90,116 @@ export function MatchRow({ match, access, footer, lockFinished = false, onOpen }
     const showScore =
         (live || finished) && match.homeScore !== undefined && match.awayScore !== undefined;
 
-    // Shared tier vocabulary everywhere. By default finished matches never
-    // lock (match detail + other feeds); Analysis opts into lockFinished.
-    // A server-masked prediction (aiPrediction: { locked: true }) also shows
-    // the lock so a non-member never sees an empty or crashing row.
-    const masked = isMaskedPrediction(match.aiPrediction);
-    const locked = (isTierLocked(match.matchType, access) || masked) && (lockFinished || !finished);
-    const showLock = locked;
-    const lockLabel = i18n.t(`tierBadge.${tierBadgeFor(match.matchType).labelKey}`);
+    const kickoff = kickoffParts(match);
+    // Only show the date when the row is not on the selected day.
+    const showDate = Boolean(kickoff.date) && (!selectedDate || kickoff.dayKey !== selectedDate);
 
-    const statusText = live
+    const tierSpec = tierBadgeFor(match.matchType);
+    const tierColor = themeColors[tierSpec.fillToken];
+    // The tier pill carries the lock state for users without that tier
+    // (Analysis rows show this for locked finished tips).
+    const tierLocked = isTierLocked(match.matchType, access);
+
+    const primaryLabel = live
         ? i18n.t('matchCard.live')
         : finished
-            ? i18n.t('matchCard.final')
+            ? i18n.t('matchDetail.statusFinished')
             : postponed
                 ? i18n.t('matchCard.postponed')
-                : timeLabel(match).time;
+                : kickoff.time;
 
-    const odds = oddsLine(match);
+    const secondaryLabel = live
+        ? 'LIVE'
+        : finished
+            ? i18n.t('matchDetail.statusFinished')
+            : postponed
+                ? 'PST'
+                : showDate
+                    ? kickoff.date
+                    : '';
+
     const result = match.result;
-    const resultTone = result === 'win' ? 'win' : result === 'lose' ? 'lose' : 'void';
+    const resultText = result === 'win'
+        ? i18n.t('wins.resultWin')
+        : result === 'lose'
+            ? i18n.t('wins.resultLoss')
+            : result === 'void' || result === 'draw'
+                ? i18n.t('wins.resultVoid')
+                : '';
 
     return (
-        <Card style={styles.card} padded={false}>
+        <Card style={styles.card} padded={false} testID={`match-row-${match.id}`}>
             <PressScale
                 style={styles.press}
                 onPress={openDetail}
                 accessibilityRole="link"
                 accessibilityLabel={`${match.homeTeam} vs ${match.awayTeam}`}
             >
+                <View
+                    pointerEvents="none"
+                    style={[styles.tierLine, { backgroundColor: tierColor }]}
+                />
+
                 <View style={styles.timeCol}>
-                    <Text style={[styles.status, { color: live ? themeColors.onSurface : themeColors.text }]}>
-                        {statusText}
-                    </Text>
-                    {timeLabel(match).date ? (
-                        <Text style={[styles.date, { color: themeColors.textSecondary }]}>
-                            {timeLabel(match).date}
-                        </Text>
-                    ) : null}
+                    {showScore ? (
+                        <>
+                            <Text style={[styles.score, { color: themeColors.onSurface }]} numberOfLines={1}>
+                                {`${match.homeScore}-${match.awayScore}`}
+                            </Text>
+                            <Text style={[styles.meta, { color: live ? themeColors.accent : themeColors.textSecondary }]} numberOfLines={1}>
+                                {secondaryLabel}
+                            </Text>
+                        </>
+                    ) : (
+                        <>
+                            <Text style={[styles.time, { color: themeColors.text }]} numberOfLines={1}>
+                                {primaryLabel}
+                            </Text>
+                            {secondaryLabel ? (
+                                <Text style={[styles.meta, { color: themeColors.textSecondary }]} numberOfLines={1}>
+                                    {secondaryLabel}
+                                </Text>
+                            ) : null}
+                        </>
+                    )}
                 </View>
 
                 <View style={styles.body}>
-                    {match.league ? (
-                        <Text style={[styles.leagueLabel, { color: themeColors.textSecondary }]} numberOfLines={1}>
-                            {match.league}
-                        </Text>
-                    ) : null}
-
                     <View style={styles.teamLine}>
                         <TeamCrest uri={match.homeTeamLogo} name={match.homeTeam} size={24} />
-                        <Text style={[styles.teamName, { color: themeColors.onSurface }]} numberOfLines={2}>
+                        <Text
+                            style={[styles.teamName, { color: themeColors.onSurface }]}
+                            numberOfLines={1}
+                        >
                             {match.homeTeam}
                         </Text>
                     </View>
                     <View style={styles.teamLine}>
                         <TeamCrest uri={match.awayTeamLogo} name={match.awayTeam} size={24} />
-                        <Text style={[styles.teamName, { color: themeColors.onSurface }]} numberOfLines={2}>
+                        <Text
+                            style={[styles.teamName, { color: themeColors.onSurface }]}
+                            numberOfLines={1}
+                        >
                             {match.awayTeam}
                         </Text>
                     </View>
-
-                    {odds.length > 0 ? (
-                        <View style={styles.oddsLine}>
-                            {odds.map((o, i) => (
-                                <Text key={i} style={[styles.odds, { color: themeColors.textSecondary }]}>
-                                    {o.label} {o.value}
-                                </Text>
-                            ))}
-                        </View>
-                    ) : null}
                 </View>
 
                 <View style={styles.rightCol}>
-                    <TierBadge tier={match.matchType} locked={showLock} />
-
-                    {showScore ? (
-                        <View style={styles.scoreCol}>
-                            <Text style={[styles.score, { color: themeColors.onSurface }]}>
-                                {`${match.homeScore}-${match.awayScore}`}
-                            </Text>
-                            {result && result !== 'pending' ? (
-                                <Badge
-                                    kind={resultTone}
-                                    label={
-                                        resultTone === 'win' ? i18n.t('wins.resultWin')
-                                            : resultTone === 'lose' ? i18n.t('wins.resultLoss')
-                                                : i18n.t('wins.resultVoid')
-                                    }
-                                />
-                            ) : null}
-                        </View>
+                    {finished && resultText ? (
+                        <Text style={[styles.result, {
+                            color: result === 'win'
+                                ? themeColors.success
+                                : result === 'lose'
+                                    ? themeColors.danger
+                                    : themeColors.textSecondary,
+                        }]}>
+                            {resultText}
+                        </Text>
                     ) : null}
-
-                    {showLock ? (
-                        <View style={styles.lockRow}>
-                            <Lock size={13} color={themeColors.textSecondary} />
-                            <Text style={[styles.lockLine, { color: themeColors.textSecondary }]}>
-                                {`${lockLabel} prediction`}
-                            </Text>
-                        </View>
-                    ) : null}
+                    <TierBadge tier={match.matchType} locked={tierLocked} />
+                    <ChevronRight size={16} color={themeColors.textSecondary} />
                 </View>
-
-                <ChevronRight size={16} color={themeColors.textSecondary} />
             </PressScale>
 
             {footer}
@@ -213,94 +210,81 @@ export function MatchRow({ match, access, footer, lockFinished = false, onOpen }
 function getStyles(themeColors: ThemeColors) {
     return StyleSheet.create({
         card: {
-            marginVertical: 5,
+            marginVertical: spacing.xs,
             overflow: 'hidden',
         },
         press: {
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 12,
-            minHeight: 88,
-            paddingHorizontal: 14,
-            paddingVertical: 12,
+            gap: spacing.sm,
+            minHeight: 64,
+            paddingHorizontal: spacing.md,
+            paddingVertical: spacing.sm,
+        },
+        tierLine: {
+            position: 'absolute',
+            left: 0,
+            top: 8,
+            bottom: 8,
+            width: 3,
+            borderRadius: 2,
         },
         timeCol: {
-            width: 46,
+            width: 48,
             alignItems: 'flex-start',
-            gap: 2,
+            justifyContent: 'center',
+            gap: 1,
+            paddingLeft: spacing.xs,
         },
-        status: {
-            fontSize: 12,
+        time: {
+            fontSize: typeScale.secondary,
             fontWeight: '700',
             letterSpacing: 0.2,
         },
-        date: {
-            fontSize: 10,
-            fontWeight: '500',
+        score: {
+            fontSize: typeScale.base,
+            fontWeight: '800',
+            letterSpacing: -0.2,
+            fontVariant: ['tabular-nums'],
+        },
+        meta: {
+            fontSize: typeScale.micro,
+            fontWeight: '600',
+            letterSpacing: 0.2,
         },
         body: {
             flex: 1,
             minWidth: 0,
-            gap: 6,
-        },
-        leagueLabel: {
-            fontSize: 10,
-            fontWeight: '600',
-            letterSpacing: 0.3,
+            gap: spacing.xs,
         },
         teamLine: {
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 8,
+            gap: spacing.sm,
             minWidth: 0,
         },
         teamName: {
             flex: 1,
             minWidth: 0,
-            fontSize: 15,
-            fontWeight: '700',
-            lineHeight: 19,
-        },
-        oddsLine: {
-            flexDirection: 'row',
-            flexWrap: 'wrap',
-            gap: 6,
-        },
-        odds: {
-            fontSize: 10,
+            fontSize: typeScale.base,
             fontWeight: '600',
-            letterSpacing: 0.2,
         },
         rightCol: {
-            alignItems: 'flex-end',
-            gap: 6,
-            minWidth: 60,
-        },
-        scoreCol: {
-            alignItems: 'flex-end',
-            gap: 2,
-        },
-        score: {
-            fontSize: 16,
-            fontWeight: '800',
-            lineHeight: 19,
-            fontVariant: ['tabular-nums'],
-        },
-        lockRow: {
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 4,
+            gap: spacing.xs,
         },
-        lockLine: {
-            fontSize: 10,
-            fontWeight: '700',
+        result: {
+            fontSize: typeScale.micro,
+            fontWeight: '800',
             letterSpacing: 0.3,
         },
         // Exposed for grouped lists that need a hairline above the footer.
         footerDivider: {
             height: 1,
-            backgroundColor: withAlpha(themeColors.accent, 0.25),
-            marginHorizontal: 14,
+            backgroundColor: themeColors.border,
+            marginHorizontal: spacing.md,
+            borderRadius: radius.chip,
         },
     });
 }

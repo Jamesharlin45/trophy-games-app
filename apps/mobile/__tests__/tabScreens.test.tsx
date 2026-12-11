@@ -174,7 +174,7 @@ describe('tab screens render real content', () => {
         expectTextVisible(screen, 'KSh 300/month');
     });
 
-    it('Analysis: date strip, strike rate and finished rows with WIN/LOSS badges', async () => {
+    it('Analysis: date strip, strike rate and finished rows with WON/LOST badges', async () => {
         env.history = {
             matches: [finishedHistory('m-win', 'won'), finishedHistory('m-loss', 'lost')],
             strikeRate: 68,
@@ -184,8 +184,8 @@ describe('tab screens render real content', () => {
         expect((screen.getAllByText(String(new Date().getDate())).length)).toBeGreaterThan(0);
         expectTextVisible(screen, '50%');
         expectTextVisible(screen, '71%');
-        expectTextVisible(screen, 'WIN');
-        expectTextVisible(screen, 'LOSS');
+        expectTextVisible(screen, 'WON');
+        expectTextVisible(screen, 'LOST');
         expectTextVisible(screen, 'Fixture Town');
     });
 

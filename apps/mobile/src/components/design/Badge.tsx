@@ -34,7 +34,7 @@ export function Badge({ label, kind, Icon, style, textStyle, accessibilityLabel 
             style={[styles.badge, { backgroundColor: color }, style]}
             accessibilityLabel={accessibilityLabel ?? label}
         >
-            {Icon ? <Icon size={11} color={textColor} /> : null}
+            {Icon ? <Icon size={9} color={textColor} /> : null}
             <Text style={[styles.text, { color: textColor }, textStyle]}>{label}</Text>
         </View>
     );
@@ -65,17 +65,17 @@ function getStyles() {
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: 4,
-            minHeight: 24,
-            paddingHorizontal: 8,
-            borderRadius: 12,
+            gap: 3,
+            minHeight: 20,
+            paddingHorizontal: 7,
+            borderRadius: 10,
             borderWidth: 1,
             alignSelf: 'flex-start',
         },
         text: {
-            fontSize: 10,
+            fontSize: 9,
             fontWeight: '700',
-            letterSpacing: 0.4,
+            letterSpacing: 0.3,
         },
     });
 }

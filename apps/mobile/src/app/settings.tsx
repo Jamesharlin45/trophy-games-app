@@ -6,6 +6,7 @@ import { useUser } from '../context/UserContext';
 import { useDialog } from '../context/DialogContext';
 import { Ionicons } from '@expo/vector-icons';
 import { accents, type AccentType } from '../theme/colors';
+import { controlHeights, radius, spacing, typeScale } from '../theme/scales';
 import i18n, { tArray } from '../locales';
 
 const MODE_OPTIONS = [
@@ -26,14 +27,14 @@ export default function SettingsScreen() {
     return (
         <ScrollView style={[styles.container, { backgroundColor: themeColors.background }]}>
             <View style={styles.header}>
-                <Ionicons name="settings-outline" size={24} color={themeColors.onSurface} />
+                <Ionicons name="settings-outline" size={22} color={themeColors.onSurface} />
                 <Text style={[styles.title, { color: themeColors.onSurface }]}>{i18n.t('settings.title')}</Text>
             </View>
 
             {/* Theme */}
             <View style={[styles.section, { backgroundColor: themeColors.surfaceAlt }]}>
                 <View style={styles.sectionHeader}>
-                    <Ionicons name="moon-outline" size={20} color={themeColors.accent} />
+                    <Ionicons name="moon-outline" size={18} color={themeColors.accent} />
                     <Text style={[styles.sectionTitle, { color: themeColors.onSurface }]}>{i18n.t('settings.theme')}</Text>
                 </View>
 
@@ -44,6 +45,7 @@ export default function SettingsScreen() {
                         return (
                             <TouchableOpacity
                                 key={mode}
+                                testID={`settings-mode-${mode}`}
                                 style={[
                                     styles.themeBtn,
                                     { borderColor: isSelected ? themeColors.accent : themeColors.border },
@@ -53,7 +55,7 @@ export default function SettingsScreen() {
                                 accessibilityRole="button"
                                 accessibilityState={{ selected: isSelected }}
                             >
-                                <Ionicons name={Icon} size={20} color={isSelected ? themeColors.onAccent : themeColors.textSecondary} />
+                                <Ionicons name={Icon} size={18} color={isSelected ? themeColors.onAccent : themeColors.textSecondary} />
                                 <Text style={[styles.themeBtnText, { color: isSelected ? themeColors.onAccent : themeColors.textSecondary }]}>
                                     {i18n.t(labelKey)}
                                 </Text>
@@ -62,11 +64,12 @@ export default function SettingsScreen() {
                     })}
                 </View>
 
-                <Text style={[styles.rowLabel, { color: themeColors.textSecondary, marginTop: 18 }]}>{i18n.t('settings.accent')}</Text>
+                <Text style={[styles.rowLabel, { color: themeColors.textSecondary, marginTop: spacing.md }]}>{i18n.t('settings.accent')}</Text>
                 <View style={styles.accentDots}>
                     {(Object.keys(accents) as AccentType[]).map((key) => (
                         <TouchableOpacity
                             key={key}
+                            testID={`settings-accent-${key}`}
                             accessibilityLabel={accents[key].label}
                             accessibilityRole="button"
                             accessibilityState={{ selected: accent === key }}
@@ -84,7 +87,7 @@ export default function SettingsScreen() {
             {/* Language */}
             <View style={[styles.section, { backgroundColor: themeColors.surfaceAlt }]}>
                 <View style={styles.sectionHeader}>
-                    <Ionicons name="globe-outline" size={20} color={themeColors.accent} />
+                    <Ionicons name="globe-outline" size={18} color={themeColors.accent} />
                     <Text style={[styles.sectionTitle, { color: themeColors.onSurface }]}>{i18n.t('settings.language')}</Text>
                 </View>
                 <View style={styles.langList}>
@@ -93,6 +96,7 @@ export default function SettingsScreen() {
                         return (
                             <TouchableOpacity
                                 key={lang.code}
+                                testID={`settings-language-${lang.code}`}
                                 style={[
                                     styles.langOption,
                                     {
@@ -122,6 +126,7 @@ export default function SettingsScreen() {
 
             {/* Telegram invite */}
             <TouchableOpacity
+                testID="settings-telegram"
                 style={[
                     styles.section,
                     styles.telegramBtn,
@@ -132,12 +137,13 @@ export default function SettingsScreen() {
                 accessibilityLabel={i18n.t('settings.telegram')}
                 activeOpacity={0.7}
             >
-                <Ionicons name="send-outline" size={20} color={themeColors.accent} />
+                <Ionicons name="send-outline" size={18} color={themeColors.accent} />
                 <Text style={[styles.btnText, { color: themeColors.onSurface }]}>{i18n.t('settings.telegram')}</Text>
             </TouchableOpacity>
 
             {/* Sign out — outlined so it looks tappable */}
             <TouchableOpacity
+                testID="settings-signout"
                 style={[
                     styles.signOutBtn,
                     { borderColor: themeColors.accent, backgroundColor: themeColors.surfaceAlt },
@@ -147,7 +153,7 @@ export default function SettingsScreen() {
                 accessibilityLabel={i18n.t('settings.signOut')}
                 activeOpacity={0.7}
             >
-                <Ionicons name="log-out-outline" size={20} color={themeColors.accent} />
+                <Ionicons name="log-out-outline" size={18} color={themeColors.accent} />
                 <Text style={[styles.btnText, { color: themeColors.accent }]}>{i18n.t('settings.signOut')}</Text>
             </TouchableOpacity>
         </ScrollView>
@@ -157,54 +163,55 @@ export default function SettingsScreen() {
 const getStyles = () => StyleSheet.create({
     container: {
         flex: 1,
-        padding: 20,
+        padding: spacing.lg,
     },
     header: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 12,
-        marginBottom: 30,
-        marginTop: 20,
+        gap: spacing.sm,
+        marginBottom: spacing.lg,
+        marginTop: spacing.sm,
     },
     title: {
-        fontSize: 24,
+        fontSize: typeScale.number,
         fontWeight: 'bold',
     },
     section: {
-        padding: 20,
-        borderRadius: 16,
-        marginBottom: 20,
+        padding: 14,
+        borderRadius: radius.card,
+        marginBottom: spacing.md,
     },
     sectionHeader: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 10,
-        marginBottom: 16,
+        gap: spacing.sm,
+        marginBottom: spacing.md,
     },
     sectionTitle: {
-        fontSize: 18,
+        fontSize: typeScale.section - 1,
         fontWeight: '600',
     },
     rowLabel: {
-        fontSize: 12,
+        fontSize: typeScale.secondary,
         fontWeight: '600',
-        marginBottom: 10,
+        marginBottom: 6,
     },
     themeOptions: {
         flexDirection: 'row',
-        gap: 12,
+        gap: spacing.sm,
     },
     themeBtn: {
         flex: 1,
+        minHeight: controlHeights.mode,
         alignItems: 'center',
         justifyContent: 'center',
-        paddingVertical: 14,
+        paddingVertical: spacing.sm,
         borderWidth: 1,
-        borderRadius: 12,
-        gap: 6,
+        borderRadius: radius.control,
+        gap: spacing.xs,
     },
     themeBtnText: {
-        fontSize: 14,
+        fontSize: typeScale.secondary,
         fontWeight: '600',
     },
     accentDots: {
@@ -212,30 +219,33 @@ const getStyles = () => StyleSheet.create({
         alignItems: 'center',
     },
     accentDot: {
-        width: 30,
-        height: 30,
-        borderRadius: 15,
+        width: 28,
+        height: 28,
+        borderRadius: 14,
         alignItems: 'center',
         justifyContent: 'center',
     },
     langList: {
-        gap: 10,
+        gap: spacing.sm,
     },
     langOption: {
-        paddingVertical: 12,
-        paddingHorizontal: 16,
+        minHeight: controlHeights.language,
+        justifyContent: 'center',
+        paddingVertical: spacing.sm,
+        paddingHorizontal: spacing.md,
         borderWidth: 1,
-        borderRadius: 12,
+        borderRadius: radius.chip,
     },
     langText: {
-        fontSize: 16,
+        fontSize: typeScale.base,
         fontWeight: '500',
     },
     telegramBtn: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 10,
+        gap: spacing.sm,
+        minHeight: controlHeights.row,
         borderWidth: 1,
         marginBottom: 0,
     },
@@ -243,15 +253,15 @@ const getStyles = () => StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 10,
-        padding: 16,
-        borderRadius: 16,
-        borderWidth: 2,
-        marginTop: 20,
-        minHeight: 48,
+        gap: spacing.sm,
+        padding: spacing.md,
+        borderRadius: radius.control,
+        borderWidth: 1,
+        marginTop: spacing.md,
+        minHeight: controlHeights.row,
     },
     btnText: {
-        fontSize: 16,
+        fontSize: typeScale.base,
         fontWeight: '600',
     },
 });
