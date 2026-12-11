@@ -24,11 +24,14 @@ export interface MatchSectionListProps {
     access: { paid: boolean; vip: boolean };
     /** Analysis masks locked finished tips; other feeds keep them open. */
     lockFinished?: boolean;
+    /** Day currently displayed by the screen; suppresses repeated dates in rows. */
+    selectedDate?: string;
     renderFooter?: (match: ApiMatch, index: number) => ReactNode;
     refreshControl?: ReactElement<ComponentProps<typeof RefreshControl>>;
     contentContainerStyle?: StyleProp<ViewStyle>;
     style?: StyleProp<ViewStyle>;
     ListHeaderComponent?: React.ComponentType | ReactElement;
+    ListFooterComponent?: React.ComponentType | ReactElement;
 }
 
 /** Group matches by league, preserving the incoming match order. */
@@ -59,11 +62,13 @@ export function MatchSectionList({
     matches,
     access,
     lockFinished = false,
+    selectedDate,
     renderFooter,
     refreshControl,
     contentContainerStyle,
     style,
     ListHeaderComponent,
+    ListFooterComponent,
 }: MatchSectionListProps) {
     const sections = useMemo(() => groupMatchesByLeague(matches), [matches]);
 
@@ -77,6 +82,7 @@ export function MatchSectionList({
             contentContainerStyle={contentContainerStyle}
             refreshControl={refreshControl}
             ListHeaderComponent={ListHeaderComponent}
+            ListFooterComponent={ListFooterComponent}
             renderSectionHeader={({ section }) => (
                 <LeagueHeader
                     league={section.league}
@@ -90,6 +96,7 @@ export function MatchSectionList({
                     match={item}
                     access={access}
                     lockFinished={lockFinished}
+                    selectedDate={selectedDate}
                     footer={renderFooter?.(item, index)}
                 />
             )}

@@ -8,8 +8,12 @@
 
 import { dark, type ThemeColors } from '../../theme/colors';
 
-export const NEON_RADIUS = 18;
-export const NEON_RADIUS_LARGE = 20;
+export const NEON_RADIUS = 14;
+export const NEON_RADIUS_LARGE = 16;
+
+/** Border alphas for the 1px accent outline (Dark). Light stays opaque. */
+export const ACCENT_BORDER_ALPHA = 0.3;
+export const ACCENT_BORDER_ALPHA_STRONG = 0.35;
 
 export interface NeonShadowPreset {
     shadowColor: string;
@@ -41,12 +45,44 @@ export function neonShadow(themeColors: ThemeColors, isDark: boolean, strong = f
     };
 }
 
-/** Accent border at 35–50% opacity (Dark); the theme border in Light. */
+/** Accent border at 30–35% opacity (Dark); the accent in Light. */
 export function neonAccentBorder(themeColors: ThemeColors, isDark: boolean, strong = false): string {
     if (isDark) {
-        return withAlpha(themeColors.accent, strong ? 0.5 : 0.42);
+        return withAlpha(themeColors.accent, strong ? ACCENT_BORDER_ALPHA_STRONG : ACCENT_BORDER_ALPHA);
     }
     return themeColors.accent;
+}
+
+/**
+ * Absolutely-positioned glow layer for a card. It is a plain View (never a
+ * shadow/elevation) so Android renders the same soft halo as iOS and the
+ * visibility helper never mistakes it for hidden content.
+ *
+ * Light mode keeps a very faint halo (or none) — glow is a Dark-mode feature.
+ */
+export function glowLayerStyle(
+    themeColors: ThemeColors,
+    isDark: boolean,
+    radius: number,
+    inset = -3,
+): {
+    position: 'absolute';
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+    borderRadius: number;
+    backgroundColor: string;
+} {
+    return {
+        position: 'absolute',
+        left: inset,
+        right: inset,
+        top: inset,
+        bottom: inset,
+        borderRadius: radius + Math.abs(inset),
+        backgroundColor: withAlpha(themeColors.accent, isDark ? 0.16 : 0.04),
+    };
 }
 
 /** Convert a theme token (#rgb, #rrggbb, #rrggbbaa or rgba()) to rgba with `alpha`. */

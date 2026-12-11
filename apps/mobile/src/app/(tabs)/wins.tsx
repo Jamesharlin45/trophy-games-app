@@ -298,6 +298,7 @@ function WinsScreen() {
                     matches={filteredMatches.map(toApiMatch)}
                     access={{ paid: access.paid, vip: access.vip }}
                     lockFinished
+                    selectedDate={selectedDate}
                     style={styles.content}
                     contentContainerStyle={styles.scrollContent}
                     refreshControl={

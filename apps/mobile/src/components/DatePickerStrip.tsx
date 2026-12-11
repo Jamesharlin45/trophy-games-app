@@ -33,12 +33,13 @@ interface DateItem {
     isTomorrow: boolean;
 }
 
-const ITEM_WIDTH = 68;
-const CARD_HEIGHT = 100;
-const CIRCLE_SIZE = 44;
-const OVERLAP_BELOW = 16;
-const ITEM_GAP = 10;
-const ITEM_HEIGHT = CARD_HEIGHT + OVERLAP_BELOW + 8; // room for circle overlap + breathing space
+const ITEM_WIDTH = 58;
+const CARD_HEIGHT = 78;
+const CIRCLE_SIZE = 34;
+const OVERLAP_BELOW = 12;
+const ITEM_GAP = 8;
+// Container is exactly card + circle overlap — no empty band under the card.
+const ITEM_HEIGHT = CARD_HEIGHT + OVERLAP_BELOW;
 
 function normalizeDateKey(dateStr: string): string {
     // Accept YYYY-MM-DD or ISO timestamps; fall back to the raw string.
@@ -201,6 +202,7 @@ const DateStripItem = memo(function DateStripItem({
             accessibilityLabel={item.accessibilityLabel}
             accessibilityState={{ selected }}
             style={styles.itemOuter}
+            testID={`date-strip-item-${item.dateStr}`}
         >
             {/* Soft glow behind selected card (opacity only, no shadow/elevation). */}
             <Animated.View
@@ -224,6 +226,7 @@ const DateStripItem = memo(function DateStripItem({
                         borderWidth: selected ? 2 : 1,
                     },
                 ]}
+                testID={`date-strip-card-${item.dateStr}`}
             >
                 <View
                     style={[
@@ -246,6 +249,7 @@ const DateStripItem = memo(function DateStripItem({
                                 fontVariant: ['tabular-nums'],
                             },
                         ]}
+                        testID={`date-strip-month-${item.dateStr}`}
                     >
                         {item.topLabel}
                     </Text>
@@ -395,6 +399,7 @@ export function DatePickerStrip({
     return (
         <FlatList
             ref={listRef}
+            testID="date-strip"
             horizontal
             data={items}
             renderItem={renderItem}
@@ -412,8 +417,10 @@ export function DatePickerStrip({
 const styles = StyleSheet.create({
     contentContainer: {
         paddingHorizontal: 12,
-        paddingTop: 8,
-        paddingBottom: OVERLAP_BELOW + 10, // ensures circle overlap never clipped on Android
+        paddingTop: 6,
+        // Ensures the circle overlap is never clipped on Android without adding
+        // an empty band below the strip.
+        paddingBottom: 4,
         gap: ITEM_GAP,
         alignItems: 'flex-start',
     },
@@ -429,24 +436,24 @@ const styles = StyleSheet.create({
         left: 0,
         right: 0,
         height: CARD_HEIGHT,
-        borderRadius: 18,
+        borderRadius: 14,
     },
     card: {
         width: ITEM_WIDTH,
         height: CARD_HEIGHT,
-        borderRadius: 16,
+        borderRadius: 14,
         alignItems: 'center',
         justifyContent: 'flex-start',
-        paddingTop: 10,
-        paddingHorizontal: 6,
+        paddingTop: 8,
+        paddingHorizontal: 4,
     },
     topLabelWrap: {
-        paddingHorizontal: 6,
-        paddingVertical: 3,
-        borderRadius: 8,
-        marginBottom: 6,
-        maxWidth: ITEM_WIDTH - 8,
-        minHeight: 18,
+        paddingHorizontal: 4,
+        paddingVertical: 1,
+        borderRadius: 6,
+        marginBottom: 4,
+        maxWidth: ITEM_WIDTH - 6,
+        minHeight: 16,
         justifyContent: 'center',
     },
     topLabel: {
@@ -457,8 +464,8 @@ const styles = StyleSheet.create({
         textTransform: 'uppercase',
     },
     weekday: {
-        fontSize: 16,
-        fontWeight: '800',
+        fontSize: 11,
+        fontWeight: '700',
         letterSpacing: 0.2,
         textAlign: 'center',
     },
@@ -472,7 +479,7 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
     },
     dayNum: {
-        fontSize: 16,
+        fontSize: 12,
         fontWeight: '800',
         textAlign: 'center',
     },
@@ -480,17 +487,17 @@ const styles = StyleSheet.create({
         position: 'absolute',
         top: 0,
         right: -2,
-        minWidth: 20,
-        height: 20,
-        borderRadius: 10,
+        minWidth: 16,
+        height: 16,
+        borderRadius: 8,
         borderWidth: 1,
         alignItems: 'center',
         justifyContent: 'center',
-        paddingHorizontal: 4,
+        paddingHorizontal: 3,
         zIndex: 5,
     },
     badgeText: {
-        fontSize: 10,
+        fontSize: 9,
         fontWeight: '800',
         textAlign: 'center',
     },

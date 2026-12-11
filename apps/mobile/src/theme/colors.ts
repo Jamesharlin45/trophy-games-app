@@ -53,6 +53,10 @@ export interface ThemeColors {
     tierFree: string;
     tierVip: string;
     tierPaid: string;
+    /** Brand gold for VIP / Premium elements — independent of `accent`. */
+    gold: string;
+    /** Lighter gold tint for text, borders and highlights. */
+    goldSoft: string;
 }
 
 export interface AccentTokens {
@@ -91,6 +95,10 @@ export interface ThemeBase {
     tierFree: string;
     tierVip: string;
     tierPaid: string;
+    /** Brand gold for VIP / Premium elements. */
+    gold: string;
+    /** Lighter gold tint for text, borders and highlights. */
+    goldSoft: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -148,16 +156,16 @@ export const accentTokens: Record<AccentType, AccentTokens> = {
 };
 
 export const darkBase: ThemeBase = {
-    background: '#0A0C0F', // Near-black
-    surface: '#14181D', // Cards
-    surfaceAlt: '#1B2027', // Elevated panels
-    border: 'rgba(255,255,255,0.10)', // 1px borders
+    background: '#04070A', // Deep near-black page background
+    surface: '#0B1117', // Cards
+    surfaceAlt: '#0E161D', // Elevated panels
+    border: 'rgba(255,255,255,0.09)', // 1px borders
     text: '#FFFFFF',
     textSecondary: '#9CA3AF',
     success: '#4ADE80',
     warning: '#FBBF24',
     danger: '#F87171',
-    glass: '#1E2128', // Subtle neutral fill
+    glass: '#111A22', // Subtle neutral fill
     shadow: '#000000',
     gray5: '#242830',
     orange9: '#F97316',
@@ -166,6 +174,9 @@ export const darkBase: ThemeBase = {
     tierFree: '#86EFAC',
     tierVip: '#C4B5FD',
     tierPaid: '#FCD34D',
+    // Brand gold — VIP / Premium only, never tied to the accent picker.
+    gold: '#F5B301',
+    goldSoft: '#FFD978',
 };
 
 export const lightBase: ThemeBase = {
@@ -174,7 +185,7 @@ export const lightBase: ThemeBase = {
     surfaceAlt: '#F8FAFC', // Elevated (opaque)
     border: 'rgba(0,0,0,0.07)', // 1px borders — very soft, no glow
     text: '#111827',
-    textSecondary: '#64748B',
+    textSecondary: '#5F6E80', // ≥ 4.5:1 on both background and white surfaces
     success: '#16A34A',
     warning: '#D97706',
     danger: '#EF4444',
@@ -187,6 +198,9 @@ export const lightBase: ThemeBase = {
     tierFree: '#166534',
     tierVip: '#6D28D9',
     tierPaid: '#92400E',
+    // Readable gold ink on white (≥ 4.5:1); goldSoft is the warmer fill.
+    gold: '#B45309',
+    goldSoft: '#F59E0B',
 };
 
 export const dark: ThemeColors = {
@@ -212,8 +226,8 @@ export const light: ThemeColors = {
     onAccent: '#090A0C',
     accentText: '#090A0C',
     onSurface: '#111827',
-    mutedText: '#64748B',
-    textMuted: '#64748B', // legacy alias of mutedText
+    mutedText: '#5F6E80',
+    textMuted: '#5F6E80', // legacy alias of mutedText
     primary: '#00C805', // legacy alias of accent
     error: lightBase.danger, // legacy alias
     cardBg: lightBase.surface, // legacy alias of surface

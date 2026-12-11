@@ -97,7 +97,7 @@ describe('Analysis finished-match feed', () => {
         i18n.locale = 'en';
     });
 
-    it('sends the local timezone offset and shows PENDING, WIN and LOSS with final scores', async () => {
+    it('sends the local timezone offset and shows PENDING, WON and LOST with final scores', async () => {
         env.history = {
             matches: [
                 historyMatch({
@@ -134,8 +134,8 @@ describe('Analysis finished-match feed', () => {
 
         expect(env.lastHistoryTz).toBe(new Date().getTimezoneOffset());
         expectTextVisible(screen, 'PENDING');
-        expectTextVisible(screen, 'WIN');
-        expectTextVisible(screen, 'LOSS');
+        expectTextVisible(screen, 'WON');
+        expectTextVisible(screen, 'LOST');
         expectTextVisible(screen, '1-1');
         expectTextVisible(screen, '2-1');
         expectTextVisible(screen, '0-2');
@@ -244,8 +244,8 @@ describe('Analysis finished-match feed', () => {
 
         expectTextVisible(screen, /^VIP$/);
         expectTextVisible(screen, /^PREMIUM$/);
-        expectTextVisible(screen, 'WIN');
-        expectTextVisible(screen, 'LOSS');
+        expectTextVisible(screen, 'WON');
+        expectTextVisible(screen, 'LOST');
         expectTextVisible(screen, 'Prediction locked');
         expectTextVisible(screen, 'Unlock');
         expect(screen.queryByText('VIP secret pick')).toBeNull();
@@ -295,8 +295,8 @@ describe('Analysis finished-match feed', () => {
         await waitFor(() => expectTextVisible(screen, 'VIP member pick'));
 
         expectTextVisible(screen, 'Premium member pick');
-        expectTextVisible(screen, 'WIN');
-        expectTextVisible(screen, 'LOSS');
+        expectTextVisible(screen, 'WON');
+        expectTextVisible(screen, 'LOST');
         expect(screen.queryAllByTestId('tier-lock-icon')).toHaveLength(0);
         expect(screen.queryByText('Prediction locked')).toBeNull();
         expect(screen.queryByText('Unlock')).toBeNull();

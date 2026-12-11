@@ -315,29 +315,31 @@ function MatchDetailScreenInner() {
     return (
         <SafeAreaView style={styles.container} edges={['left', 'right', 'top']}>
             <View style={styles.headerWrap}>
-                <Card style={styles.headerCard} padded={false} radius={20}>
+                <Card style={styles.headerCard} padded={false} testID="match-details-header">
                     <View style={styles.headerTop}>
                         <TouchableOpacity
                             onPress={() => router.back()}
                             style={styles.roundBtn}
                             accessibilityRole="button"
                             accessibilityLabel={textFor('matchDetail.goBack', 'Go back')}
+                            hitSlop={4}
                         >
-                            <Ionicons name="arrow-back-outline" size={22} color={themeColors.onSurface} />
+                            <Ionicons name="arrow-back-outline" size={18} color={themeColors.onSurface} />
                         </TouchableOpacity>
                         <View style={styles.headerMeta}>
                             <Text style={[styles.competition, { color: themeColors.textSecondary }]} numberOfLines={1}>
                                 {match.league || textFor('matchDetail.matchDetails', 'Match Details')}
                             </Text>
-                            <TierBadge tier={match.matchType} locked={tierLocked} style={styles.headerTierBadge} />
+                            <TierBadge tier={match.matchType} locked={tierLocked} />
                         </View>
                         <TouchableOpacity
                             onPress={() => void handleShare()}
                             style={styles.roundBtnOut}
                             accessibilityRole="button"
                             accessibilityLabel={textFor('matchDetail.share', 'Share')}
+                            hitSlop={4}
                         >
-                            <Ionicons name="share-outline" size={20} color={accentInk} />
+                            <Ionicons name="share-outline" size={16} color={accentInk} />
                         </TouchableOpacity>
                     </View>
 
@@ -346,7 +348,7 @@ function MatchDetailScreenInner() {
                             <TeamCrest
                                 uri={match.homeTeamLogo}
                                 name={match.homeTeam}
-                                size={64}
+                                size={44}
                             />
                             <Text style={[styles.teamNameBig, { color: themeColors.onSurface }]} numberOfLines={2}>
                                 {match.homeTeam}
@@ -363,42 +365,41 @@ function MatchDetailScreenInner() {
                                 </>
                             ) : (
                                 <>
-                                    <Text style={[styles.timeBig, { color: accentInk }]}>
+                                    <Text style={[styles.timeBig, { color: accentInk }]} numberOfLines={1}>
                                         {kickMs > 0 ? formatTime(kickoff) : textFor('matchDetail.upcoming', 'Upcoming')}
                                     </Text>
                                     {kickMs > 0 ? (
-                                        <Text style={[styles.timeDate, { color: themeColors.textSecondary }]}>
+                                        <Text style={[styles.timeDate, { color: themeColors.textSecondary }]} numberOfLines={1}>
                                             {formatDate(kickoff)}
                                         </Text>
                                     ) : null}
                                 </>
                             )}
+                            <Pill
+                                label={
+                                    isFinished
+                                        ? textFor('matchDetail.statusFinished', 'FT')
+                                        : isLive
+                                            ? textFor('matchDetail.statusLive', 'LIVE')
+                                            : textFor('matchDetail.upcoming', 'Upcoming')
+                                }
+                                tone={isLive ? 'success' : isFinished ? 'neutral' : 'accent'}
+                                dot
+                                style={styles.statusPill}
+                                textStyle={styles.statusPillText}
+                            />
                         </View>
 
                         <View style={styles.teamBlock}>
                             <TeamCrest
                                 uri={match.awayTeamLogo}
                                 name={match.awayTeam}
-                                size={64}
+                                size={44}
                             />
                             <Text style={[styles.teamNameBig, { color: themeColors.onSurface }]} numberOfLines={2}>
                                 {match.awayTeam}
                             </Text>
                         </View>
-                    </View>
-
-                    <View style={styles.statusRow}>
-                        <Pill
-                            label={
-                                isFinished
-                                    ? textFor('matchDetail.statusFinished', 'FT')
-                                    : isLive
-                                        ? textFor('matchDetail.statusLive', 'LIVE')
-                                        : `${textFor('matchDetail.upcoming', 'Upcoming')} · ${kickMs > 0 ? formatTime(kickoff) : ''}`.trim()
-                            }
-                            tone={isLive ? 'success' : isFinished ? 'neutral' : 'accent'}
-                            dot
-                        />
                     </View>
                 </Card>
             </View>
@@ -541,7 +542,7 @@ function OverviewContent({
                     {reasoningLines.map((line, i) => (
                         <View key={`${i}-${line.slice(0, 20)}`} style={styles.reasonRow}>
                             <View style={[styles.reasonIcon, { backgroundColor: themeColors.glass }]}>
-                                <Ionicons name="checkmark-circle-outline" size={14} color={accentInk} />
+                                <Ionicons name="checkmark-circle-outline" size={12} color={accentInk} />
                             </View>
                             <Text style={[styles.reasonText, { color: themeColors.onSurface }]}>{line}</Text>
                         </View>
@@ -1230,14 +1231,14 @@ function getStyles(themeColors: ThemeColors) {
         errorCtaRow: { flexDirection: 'row', gap: 10, width: '100%', marginTop: 4 },
         cta: { flex: 1 },
 
-        // Header — reference B
-        headerWrap: { marginHorizontal: 14, marginTop: 10, marginBottom: 6 },
-        headerCard: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 14, gap: 12 },
-        headerTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+        // Header — compact (≈150px)
+        headerWrap: { marginHorizontal: 12, marginTop: 8, marginBottom: 6 },
+        headerCard: { paddingHorizontal: 12, paddingTop: 10, paddingBottom: 10, gap: 8 },
+        headerTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
         roundBtn: {
-            width: 44,
-            height: 44,
-            borderRadius: 22,
+            width: 36,
+            height: 36,
+            borderRadius: 18,
             borderWidth: 1,
             borderColor: themeColors.border,
             backgroundColor: themeColors.surfaceAlt,
@@ -1245,37 +1246,37 @@ function getStyles(themeColors: ThemeColors) {
             justifyContent: 'center',
         },
         roundBtnOut: {
-            width: 44,
-            height: 44,
-            borderRadius: 22,
+            width: 36,
+            height: 36,
+            borderRadius: 18,
             borderWidth: 1,
             borderColor: themeColors.border,
             backgroundColor: themeColors.surfaceAlt,
             alignItems: 'center',
             justifyContent: 'center',
         },
-        headerMeta: { flex: 1, alignItems: 'center' },
-        competition: { fontSize: 14, fontWeight: '700', letterSpacing: 0.3, textAlign: 'center' },
-        headerTierBadge: { marginTop: 4 },
-        teamBlocksRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', gap: 16, marginTop: 6 },
-        teamBlock: { flex: 1, alignItems: 'center', gap: 6, minWidth: 0 },
+        headerMeta: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minWidth: 0 },
+        competition: { fontSize: 13, fontWeight: '700', letterSpacing: 0.3, textAlign: 'center', flexShrink: 1 },
+        teamBlocksRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', gap: 10, marginTop: 2 },
+        teamBlock: { flex: 1, alignItems: 'center', gap: 4, minWidth: 0 },
         teamNameBig: {
             fontSize: 15,
             fontWeight: '700',
-            lineHeight: 19,
+            lineHeight: 17,
             textAlign: 'center',
         },
-        timeWrap: { flexDirection: 'column', alignItems: 'center', gap: 2, minWidth: 90 },
-        timeBig: { fontSize: 26, fontWeight: '800', letterSpacing: -1, textAlign: 'center', includeFontPadding: false },
-        timeDate: { fontSize: 11, fontWeight: '500', textAlign: 'center' },
-        ftText: { fontSize: 22, fontWeight: '800', textAlign: 'center', includeFontPadding: false },
-        scoreBig: { fontSize: 26, fontWeight: '800', letterSpacing: -1, textAlign: 'center', includeFontPadding: false },
-        statusRow: { alignItems: 'center', marginTop: 2 },
+        timeWrap: { flexDirection: 'column', alignItems: 'center', gap: 2, minWidth: 80 },
+        timeBig: { fontSize: 22, fontWeight: '800', letterSpacing: -0.6, textAlign: 'center', includeFontPadding: false },
+        timeDate: { fontSize: 10, fontWeight: '500', textAlign: 'center' },
+        ftText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.5, textAlign: 'center', includeFontPadding: false },
+        scoreBig: { fontSize: 22, fontWeight: '800', letterSpacing: -0.6, textAlign: 'center', includeFontPadding: false },
+        statusPill: { minHeight: 20, paddingHorizontal: 7, paddingVertical: 1, marginTop: 2 },
+        statusPillText: { fontSize: 9, letterSpacing: 0.4 },
 
         // Content shell
         content: { flex: 1 },
-        scrollContent: { paddingHorizontal: 14, paddingTop: 8, paddingBottom: 48 },
-        overviewContent: { gap: 14 },
+        scrollContent: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 48 },
+        overviewContent: { gap: 12 },
         card: { gap: 8 },
 
         // Pick card
@@ -1283,7 +1284,7 @@ function getStyles(themeColors: ThemeColors) {
         sectionTitleText: { fontSize: 13, fontWeight: '700', letterSpacing: 0.5 },
         pickHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
         pickCardTitle: { fontSize: 15, fontWeight: '700' },
-        pickValue: { fontSize: 17, fontWeight: '800', lineHeight: 24 },
+        pickValue: { fontSize: 18, fontWeight: '800', lineHeight: 23 },
         oddsRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
         oddsStaticVal: { fontSize: 14, fontWeight: '800', minWidth: 40, fontVariant: ['tabular-nums'] },
         pctText: { fontSize: 13, fontWeight: '700', minWidth: 44, textAlign: 'right', fontVariant: ['tabular-nums'] },
@@ -1296,28 +1297,28 @@ function getStyles(themeColors: ThemeColors) {
         emptyBody: { fontSize: 13, textAlign: 'center', lineHeight: 18 },
 
         // Why this pick + sources
-        reasonRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, paddingVertical: 6 },
-        reasonIcon: { width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
-        reasonText: { flex: 1, fontSize: 13, lineHeight: 20 },
+        reasonRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+        reasonIcon: { width: 18, height: 18, borderRadius: 9, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
+        reasonText: { flex: 1, fontSize: 13.5, lineHeight: 18 },
         sourcesBlock: {
-            marginTop: 6,
-            paddingTop: 12,
-            gap: 8,
+            marginTop: 4,
+            paddingTop: 8,
+            gap: 6,
             borderTopWidth: 1,
             borderTopColor: themeColors.border,
         },
-        sourcesLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.4 },
-        sourcesRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+        sourcesLabel: { fontSize: 10, fontWeight: '700', letterSpacing: 0.4 },
+        sourcesRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
         sourceChip: {
-            minHeight: 44,
+            height: 28,
             maxWidth: 180,
-            paddingHorizontal: 12,
-            borderRadius: 14,
+            paddingHorizontal: 10,
+            borderRadius: 8,
             borderWidth: 1,
             alignItems: 'center',
             justifyContent: 'center',
         },
-        sourceChipText: { fontSize: 12, fontWeight: '600' },
+        sourceChipText: { fontSize: 11, fontWeight: '600' },
 
         // Locked card
         unlockBtn: { marginTop: 4 },

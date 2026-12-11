@@ -8,7 +8,7 @@ import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native
 import * as SplashScreen from 'expo-splash-screen';
 import { useFonts } from 'expo-font';
 import { Stack, useRouter, usePathname } from 'expo-router';
-import { Sun, Moon, Bell, Settings } from 'lucide-react-native';
+import { Bell, Settings } from 'lucide-react-native';
 import { Ionicons } from '@expo/vector-icons';
 import AppIconAsset from '../../assets/images/logo.png';
 import i18n from '../locales';
@@ -25,6 +25,7 @@ import { getDeviceId } from '../utils/deviceId';
 import { api } from '../api/client';
 import SplashAnim from '../components/SplashAnim';
 import { AppErrorBoundary } from '../components/AppErrorBoundary';
+import { MembershipPill } from '../components/neon/MembershipPill';
 import { installGlobalErrorHandler, setCurrentRoute } from '../lib/errorDiagnostics';
 
 /**
@@ -97,7 +98,7 @@ function RootLayoutContent() {
 function AppContent() {
     const router = useRouter();
     const pathname = usePathname();
-    const { theme, isDark, themeColors, toggleTheme } = useTheme();
+    const { isDark, themeColors } = useTheme();
     // Track the route for diagnostics (stored alongside any caught error).
     useEffect(() => {
         setCurrentRoute(pathname ?? 'unknown');
@@ -106,6 +107,9 @@ function AppContent() {
     const { expoPushToken } = usePushNotifications();
     const insets = useSafeAreaInsets();
     const styles = getStyles(themeColors);
+    // The 52px compact header. Native stack `headerStyle` only exposes the
+    // background colour, so the height travels through a small typed helper.
+    const headerStyle = { backgroundColor: themeColors.background, height: 52 };
 
     // Restore Google Play subscriptions once, as soon as the app starts.
     useRestorePurchases();
@@ -218,7 +222,7 @@ function AppContent() {
             <View style={[styles.container, { backgroundColor: themeColors.background, paddingTop: insets.top }]}>
                 <AppErrorBoundary>
                 <Stack screenOptions={{
-                    headerStyle: { backgroundColor: themeColors.background },
+                    headerStyle,
                     headerShadowVisible: false,
                     headerTintColor: themeColors.text,
                     headerTitleStyle: {
@@ -227,7 +231,7 @@ function AppContent() {
                     },
                     headerLeft: () => (
                         <View style={styles.headerLeft}>
-                            <AppIcon size={32} />
+                            <AppIcon size={30} />
                             <Text style={{ fontWeight: '700', fontSize: 17, color: themeColors.text }}>
                                 Trophy Games
                             </Text>
@@ -235,11 +239,14 @@ function AppContent() {
                     ),
                     headerRight: () => (
                         <View style={styles.headerRight}>
+                            <MembershipPill />
                             <TouchableOpacity
                                 onPress={() => router.push('/alerts')}
                                 style={styles.bellButton}
+                                accessibilityRole="button"
+                                accessibilityLabel={i18n.t('header.alerts')}
                             >
-                                <Bell size={22} color={themeColors.text} strokeWidth={2.5} />
+                                <Bell size={20} color={themeColors.text} strokeWidth={2.2} />
                                 {unreadCount > 0 && (
                                     <View style={[styles.badge, { backgroundColor: themeColors.accent }]}>
                                         <Text style={styles.badgeText}>{unreadCount > 9 ? i18n.t('common.ninePlus') : unreadCount}</Text>
@@ -249,10 +256,11 @@ function AppContent() {
                             <TouchableOpacity
                                 onPress={() => router.push('/settings')}
                                 style={styles.bellButton}
+                                accessibilityRole="button"
+                                accessibilityLabel={i18n.t('header.settings')}
                             >
-                                <Settings size={22} color={themeColors.text} strokeWidth={2.5} />
+                                <Settings size={20} color={themeColors.text} strokeWidth={2.2} />
                             </TouchableOpacity>
-                            <ThemeToggle onToggle={toggleTheme} currentTheme={theme} themeColors={themeColors} />
                         </View>
                     )
                 }}>
@@ -298,19 +306,6 @@ function AppIcon({ size }: { size: number }) {
     );
 }
 
-const ThemeToggle = ({ onToggle, currentTheme, themeColors }: { onToggle: () => void; currentTheme: string; themeColors: ThemeColors }) => {
-    const styles = getStyles(themeColors);
-    return (
-        <TouchableOpacity onPress={onToggle} style={styles.themeToggle} accessibilityRole="button">
-            {currentTheme === 'dark' ? (
-                <Sun size={20} color={themeColors.accent} />
-            ) : (
-                <Moon size={20} color={themeColors.accent} />
-            )}
-        </TouchableOpacity>
-    );
-};
-
 function getStyles(themeColors: ThemeColors) {
     return StyleSheet.create({
         container: {
@@ -334,9 +329,6 @@ function getStyles(themeColors: ThemeColors) {
             fontSize: 14,
             textAlign: 'center',
         },
-        themeToggle: {
-            padding: 12,
-        },
         headerLeft: {
             flexDirection: 'row',
             alignItems: 'center',
@@ -344,8 +336,8 @@ function getStyles(themeColors: ThemeColors) {
             padding: 4,
         },
         headerLogo: {
-            width: 32,
-            height: 32,
+            width: 30,
+            height: 30,
             borderRadius: 8,
         },
         appIconFallback: {

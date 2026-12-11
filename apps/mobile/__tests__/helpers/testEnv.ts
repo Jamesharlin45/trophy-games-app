@@ -67,7 +67,7 @@ export const env: TestEnv = {
     userMode: 'resolve',
     delayMs: 0,
     matchesByType: { free: [], paid: [], vip: [], unassigned: [] },
-    history: { matches: [], strikeRate: 0, strikeRate30d: 0 },
+    history: { matches: [], strikeRate: 0, strikeRate30d: 0, wins30d: 0, losses30d: 0 },
     dateCounts: { counts: {} },
     byId: null,
     membership: { vip: null, paid: null },
@@ -92,7 +92,7 @@ export function resetEnv(): void {
     env.userMode = 'resolve';
     env.delayMs = 0;
     env.matchesByType = { free: [], paid: [], vip: [], unassigned: [] };
-    env.history = { matches: [], strikeRate: 0, strikeRate30d: 0 };
+    env.history = { matches: [], strikeRate: 0, strikeRate30d: 0, wins30d: 0, losses30d: 0 };
     env.dateCounts = { counts: {} };
     env.byId = null;
     env.membership = { vip: null, paid: null };

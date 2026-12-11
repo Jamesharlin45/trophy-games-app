@@ -16,7 +16,7 @@ import { useNoConnectionDialog } from '../../hooks/useNoConnectionDialog';
 import { purchaseFlow } from '../../utils/purchaseFlow';
 import { planTitleFor } from '../../utils/planTitle';
 import { NeonButton } from '../../components/neon/NeonButton';
-import { onColor, readableAccent } from '../../components/neon/tokens';
+import { onColor, readableAccent, withAlpha } from '../../components/neon/tokens';
 import { EmailTokenModal } from '../../components/EmailTokenModal';
 import i18n, { tArray } from '../../locales';
 import { useMembership } from '../../context/MembershipContext';
@@ -25,8 +25,11 @@ type MemberStatus = 'none' | 'pending' | 'approved' | 'active' | 'loading';
 
 function MembershipStoreScreen() {
     const { themeColors, isDark } = useTheme();
-    const styles = getStyles(themeColors, isDark);
+    const styles = getStyles(themeColors);
     const accent = readableAccent(themeColors);
+    // VIP / Premium plan cards use the brand gold, independent of the accent.
+    const gold = themeColors.gold;
+    const planBorder = withAlpha(gold, isDark ? 0.3 : 0.45);
     const [refreshing, setRefreshing] = useState(false);
     const [tokenInput, setTokenInput] = useState('');
     const [showTokenInput, setShowTokenInput] = useState(false);
@@ -442,9 +445,10 @@ function MembershipStoreScreen() {
 
                     {/* ── VIP WEEKLY CARD ── */}
                     <View
+                        testID="store-plan-vip-weekly"
                         style={[
                             styles.card,
-                            { borderColor: activeProductId === SUBSCRIPTION_PRODUCTS.VIP_WEEKLY.productId ? themeColors.accent : themeColors.border },
+                            { borderColor: activeProductId === SUBSCRIPTION_PRODUCTS.VIP_WEEKLY.productId ? gold : planBorder },
                             highlightPlan === SUBSCRIPTION_PRODUCTS.VIP_WEEKLY.productId && styles.highlightedCard,
                         ]}
                         onLayout={(event) => {
@@ -453,7 +457,7 @@ function MembershipStoreScreen() {
                     >
                         <View style={styles.cardTop}>
                             <View style={styles.cardHeader}>
-                                <Crown size={24} color={accent} />
+                                <Crown size={20} color={gold} />
                                 <View>
                                     <Text style={[styles.planTitle, { color: themeColors.text }]}>{i18n.t('market.vipWeeklyTitle')}</Text>
                                     <Text style={[styles.planSubtitle, { color: themeColors.mutedText }]}>{i18n.t('market.vipWeeklySubtitle')}</Text>
@@ -467,7 +471,7 @@ function MembershipStoreScreen() {
                         <View style={styles.features}>
                             {tArray('market.vipWeeklyFeatures').map((f, i) => (
                                 <View key={i} style={styles.featureLine}>
-                                    <ShieldCheck size={14} color={accent} />
+                                    <ShieldCheck size={13} color={gold} />
                                     <Text style={[styles.featureText, { color: themeColors.text }]}>{f}</Text>
                                 </View>
                             ))}
@@ -483,9 +487,10 @@ function MembershipStoreScreen() {
 
                     {/* ── VIP MONTHLY CARD ── */}
                     <View
+                        testID="store-plan-vip-monthly"
                         style={[
                             styles.card,
-                            { borderColor: activeProductId === SUBSCRIPTION_PRODUCTS.VIP_MONTHLY.productId ? themeColors.accent : themeColors.border },
+                            { borderColor: activeProductId === SUBSCRIPTION_PRODUCTS.VIP_MONTHLY.productId ? gold : planBorder },
                             highlightPlan === SUBSCRIPTION_PRODUCTS.VIP_MONTHLY.productId && styles.highlightedCard,
                         ]}
                         onLayout={(event) => {
@@ -494,7 +499,7 @@ function MembershipStoreScreen() {
                     >
                         <View style={styles.cardTop}>
                             <View style={styles.cardHeader}>
-                                <Crown size={24} color={accent} />
+                                <Crown size={20} color={gold} />
                                 <View>
                                     <Text style={[styles.planTitle, { color: themeColors.text }]}>{i18n.t('market.vipMonthlyTitle')}</Text>
                                     <Text style={[styles.planSubtitle, { color: themeColors.mutedText }]}>{i18n.t('market.vipMonthlySubtitle')}</Text>
@@ -508,15 +513,15 @@ function MembershipStoreScreen() {
                         <View style={styles.features}>
                             {tArray('market.vipMonthlyFeatures').map((f, i) => (
                                 <View key={i} style={styles.featureLine}>
-                                    <ShieldCheck size={14} color={accent} />
+                                    <ShieldCheck size={13} color={gold} />
                                     <Text style={[styles.featureText, { color: themeColors.text }]}>{f}</Text>
                                 </View>
                             ))}
                         </View>
                         {/* Best value badge */}
-                        <View style={[styles.savingsBadge, { backgroundColor: themeColors.glass, borderColor: themeColors.border }]}>
-                            <Zap size={11} color={accent} />
-                            <Text style={[styles.savingsText, { color: accent }]}>{i18n.t('market.bestValue')}</Text>
+                        <View style={[styles.savingsBadge, { backgroundColor: withAlpha(gold, 0.1), borderColor: withAlpha(gold, 0.4) }]}>
+                            <Zap size={10} color={gold} />
+                            <Text style={[styles.savingsText, { color: gold }]}>{i18n.t('market.bestValue')}</Text>
                         </View>
                         {renderCardActions(
                             SUBSCRIPTION_PRODUCTS.VIP_MONTHLY.productId,
@@ -529,9 +534,10 @@ function MembershipStoreScreen() {
 
                     {/* ── PAID MONTHLY CARD ── */}
                     <View
+                        testID="store-plan-paid-monthly"
                         style={[
                             styles.card,
-                            { borderColor: activeProductId === SUBSCRIPTION_PRODUCTS.PAID_MONTHLY.productId ? themeColors.accent : themeColors.border },
+                            { borderColor: activeProductId === SUBSCRIPTION_PRODUCTS.PAID_MONTHLY.productId ? gold : planBorder },
                             highlightPlan === SUBSCRIPTION_PRODUCTS.PAID_MONTHLY.productId && styles.highlightedCard,
                         ]}
                         onLayout={(event) => {
@@ -540,7 +546,7 @@ function MembershipStoreScreen() {
                     >
                         <View style={styles.cardTop}>
                             <View style={styles.cardHeader}>
-                                <Trophy size={24} color={accent} />
+                                <Trophy size={20} color={gold} />
                                 <View>
                                     <Text style={[styles.planTitle, { color: themeColors.text }]}>{i18n.t('market.paidMonthlyTitle')}</Text>
                                     <Text style={[styles.planSubtitle, { color: themeColors.mutedText }]}>{i18n.t('market.paidMonthlySubtitle')}</Text>
@@ -554,7 +560,7 @@ function MembershipStoreScreen() {
                         <View style={styles.features}>
                             {tArray('market.paidMonthlyFeatures').map((f, i) => (
                                 <View key={i} style={styles.featureLine}>
-                                    <ShieldCheck size={14} color={accent} />
+                                    <ShieldCheck size={13} color={gold} />
                                     <Text style={[styles.featureText, { color: themeColors.text }]}>{f}</Text>
                                 </View>
                             ))}
@@ -623,19 +629,13 @@ function InfoSection({ icon: Icon, title, desc }: { icon: LucideIcon, title: str
     );
 }
 
-function getStyles(themeColors: ThemeColors, isDark = false) {
+function getStyles(themeColors: ThemeColors) {
     return StyleSheet.create({
     container: { flex: 1 },
     hero: {
-        padding: 30,
-        paddingTop: 40,
-        borderRadius: 24,
-        marginBottom: 20,
-        shadowColor: isDark ? themeColors.shadow : themeColors.text,
-        shadowOpacity: isDark ? 0.35 : 0,
-        shadowRadius: isDark ? 14 : 0,
-        shadowOffset: { width: 0, height: 6 },
-        elevation: isDark ? 4 : 0,
+        padding: 16,
+        borderRadius: 14,
+        marginBottom: 12,
         backgroundColor: themeColors.surface,
         borderWidth: 1,
         borderColor: themeColors.border,
@@ -644,35 +644,27 @@ function getStyles(themeColors: ThemeColors, isDark = false) {
     heroBadge: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6,
-        paddingHorizontal: 10,
-        paddingVertical: 5,
-        borderRadius: 20,
-        marginBottom: 12,
+        gap: 5,
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: 12,
+        marginBottom: 8,
         backgroundColor: themeColors.glass,
     },
     heroBadgeText: { ...typography.gateBadge },
-    heroTitle: { ...typography.gateTitle, marginBottom: 8, lineHeight: 32 },
-    heroSubtitle: { fontSize: 14, lineHeight: 20 },
-    content: { paddingHorizontal: 20, gap: 20, paddingBottom: 40 },
-    sectionTitle: { ...typography.cardTitle, marginBottom: -4 },
+    heroTitle: { fontSize: 20, fontWeight: '700', letterSpacing: -0.3, marginBottom: 6, lineHeight: 26 },
+    heroSubtitle: { fontSize: 12, lineHeight: 17 },
+    content: { paddingHorizontal: 16, gap: 12, paddingBottom: 32 },
+    sectionTitle: { ...typography.cardTitle, fontSize: 15, marginBottom: -2 },
     card: {
-        padding: 20,
-        borderRadius: 24,
+        padding: 14,
+        borderRadius: 14,
         borderWidth: 1,
-        gap: 16,
-        shadowColor: themeColors.shadow,
-        shadowOpacity: 0.2,
-        shadowRadius: 10,
-        shadowOffset: { width: 0, height: 2 },
-        elevation: 3,
+        gap: 10,
     },
     highlightedCard: {
-        borderColor: themeColors.accent,
-        borderWidth: 2,
-        shadowColor: themeColors.accent,
-        shadowOpacity: isDark ? 0.35 : 0,
-        elevation: isDark ? 6 : 0,
+        borderWidth: 1.5,
+        borderColor: themeColors.gold,
     },
     telegramRow: {
         flexDirection: 'row',
@@ -685,32 +677,32 @@ function getStyles(themeColors: ThemeColors, isDark = false) {
         fontSize: 12,
         fontWeight: '600',
     },
-    cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
     cardTitle: { ...typography.cardTitle },
-    cardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
-    planTitle: { ...typography.planTitle },
-    planSubtitle: { fontSize: 12 },
+    cardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 },
+    planTitle: { ...typography.planTitle, fontSize: 15 },
+    planSubtitle: { fontSize: 11 },
     statusPill: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 4,
-        paddingHorizontal: 8,
-        paddingVertical: 4,
-        borderRadius: 20,
+        gap: 3,
+        paddingHorizontal: 6,
+        paddingVertical: 3,
+        borderRadius: 8,
         borderWidth: 1,
     },
     statusText: { ...typography.statusText },
-    features: { gap: 10 },
-    featureLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-    featureText: { ...typography.body },
+    features: { gap: 6 },
+    featureLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    featureText: { ...typography.body, fontSize: 12, lineHeight: 16 },
     description: { ...typography.body },
     // ── IAP / Subscribe ──
     subscribeBtn: {
-        height: 52,
-        borderRadius: 16,
+        height: 44,
+        borderRadius: 12,
     },
     subscribeBtnText: { ...typography.primaryBtn },
-    actionGroup: { gap: 10 },
+    actionGroup: { gap: 8 },
     textBtn: {
         minHeight: 44,
         alignItems: 'center',
@@ -721,22 +713,22 @@ function getStyles(themeColors: ThemeColors, isDark = false) {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 10,
-        paddingVertical: 14,
+        gap: 8,
+        paddingVertical: 10,
     },
-    loadingText: { fontSize: 13 },
+    loadingText: { fontSize: 12 },
     emptyBar: { height: 20, width: 160, borderRadius: 8 },
     // ── Generic ──
     actionBtn: {
-        height: 52,
-        borderRadius: 16,
+        height: 44,
+        borderRadius: 12,
         alignItems: 'center',
         justifyContent: 'center',
     },
     actionBtnText: { ...typography.primaryBtn },
     outlineBtn: {
-        height: 52,
-        borderRadius: 16,
+        height: 44,
+        borderRadius: 12,
         alignItems: 'center',
         justifyContent: 'center',
         borderWidth: 1.5,
@@ -747,54 +739,54 @@ function getStyles(themeColors: ThemeColors, isDark = false) {
         alignItems: 'center',
         justifyContent: 'center',
         gap: 8,
-        paddingVertical: 14,
-        borderRadius: 12,
+        paddingVertical: 10,
+        borderRadius: 10,
     },
-    pendingText: { ...typography.medium },
+    pendingText: { ...typography.medium, fontSize: 12 },
     activeInfo: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
         gap: 8,
-        paddingVertical: 14,
-        borderRadius: 12,
+        paddingVertical: 10,
+        borderRadius: 10,
     },
-    activeInfoText: { ...typography.medium },
+    activeInfoText: { ...typography.medium, fontSize: 12 },
     input: {
-        height: 52,
-        borderRadius: 12,
-        paddingHorizontal: 16,
-        fontSize: 16,
+        height: 44,
+        borderRadius: 10,
+        paddingHorizontal: 12,
+        fontSize: 14,
         fontWeight: '600',
         borderWidth: 1,
     },
     iapNotice: {
-        padding: 14,
-        borderRadius: 14,
+        padding: 10,
+        borderRadius: 12,
         borderWidth: 1,
     },
-    iapNoticeText: { fontSize: 12, lineHeight: 18 },
+    iapNoticeText: { fontSize: 11, lineHeight: 16 },
     savingsBadge: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6,
-        paddingHorizontal: 10,
-        paddingVertical: 6,
-        borderRadius: 10,
+        gap: 5,
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: 8,
         borderWidth: 1,
         alignSelf: 'flex-start',
     },
-    savingsText: { fontSize: 10, fontWeight: '700', letterSpacing: 0.5 },
+    savingsText: { fontSize: 9, fontWeight: '700', letterSpacing: 0.5 },
     footer: {
-        padding: 24,
-        borderRadius: 24,
-        gap: 16,
+        padding: 14,
+        borderRadius: 14,
+        gap: 12,
     },
-    infoSection: { flexDirection: 'row', gap: 12 },
-    infoIcon: { width: 32, height: 32, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+    infoSection: { flexDirection: 'row', gap: 10 },
+    infoIcon: { width: 28, height: 28, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
     infoContent: { flex: 1 },
-    infoTitle: { ...typography.alertTitle },
-    infoDesc: { ...typography.caption, lineHeight: 16 },
+    infoTitle: { ...typography.alertTitle, fontSize: 13 },
+    infoDesc: { ...typography.caption, fontSize: 11, lineHeight: 15 },
     divider: { height: 1, backgroundColor: themeColors.border },
     // ── Email banner (post-purchase) ──
     emailBanner: {
@@ -804,10 +796,10 @@ function getStyles(themeColors: ThemeColors, isDark = false) {
         backgroundColor: themeColors.surfaceElevated,
         borderColor: themeColors.accent,
         borderWidth: 1,
-        borderRadius: 12,
-        marginHorizontal: 20,
-        marginTop: 12,
-        padding: 12,
+        borderRadius: 10,
+        marginHorizontal: 16,
+        marginTop: 10,
+        padding: 10,
         paddingRight: 8,
     },
     emailBannerMain: {
@@ -816,7 +808,7 @@ function getStyles(themeColors: ThemeColors, isDark = false) {
         gap: 8,
         flex: 1,
     },
-    emailBannerText: { ...typography.medium, letterSpacing: 0.1 },
+    emailBannerText: { ...typography.medium, fontSize: 12, letterSpacing: 0.1 },
     emailBannerClose: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
     });
 }

@@ -1,9 +1,10 @@
 import React from 'react';
 import { act, fireEvent, render } from '@testing-library/react-native';
-import { FlatList } from 'react-native';
+import { FlatList, StyleSheet } from 'react-native';
 
 import { DatePickerStrip } from '../src/components/DatePickerStrip';
 import { ThemeProvider, useTheme } from '../src/context/ThemeContext';
+import { dark } from '../src/theme/colors';
 import i18n from '../src/locales';
 import { expectVisible } from './helpers/visibility';
 
@@ -193,17 +194,41 @@ describe('DatePickerStrip', () => {
         jest.useRealTimers();
     });
 
+    it('uses the compact card size with no empty band below the circle', async () => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date('2026-12-10T12:00:00Z'));
+        const { view } = await renderStrip({ dates: ['2026-12-10'], selectedDate: '2026-12-10' });
+
+        const itemStyle = StyleSheet.flatten(
+            view.getByTestId('date-strip-item-2026-12-10').props.style,
+        );
+        const cardStyle = StyleSheet.flatten(
+            view.getByTestId('date-strip-card-2026-12-10').props.style,
+        );
+
+        // 58x78 card, 34px circle overlapping 12px below -> 90px container.
+        expect(cardStyle.width).toBe(58);
+        expect(cardStyle.height).toBe(78);
+        expect(itemStyle.height).toBe(90);
+        expect(itemStyle.width).toBe(58);
+
+        const month = view.getByTestId('date-strip-month-2026-12-10');
+        expect(month.props.numberOfLines).toBe(1);
+        expect(month.props.adjustsFontSizeToFit).toBe(true);
+        jest.useRealTimers();
+    });
+
     it('renders in Light and Dark mode using theme tokens', async () => {
         // Dark mode (default)
-        const { view: dark } = await renderStrip({ dates: ['2026-12-10'], selectedDate: '2026-12-10', counts: { '2026-12-10': 1 } }, 'en');
-        const darkButtons = dark.getAllByRole('button');
+        const { view: darkView } = await renderStrip({ dates: ['2026-12-10'], selectedDate: '2026-12-10', counts: { '2026-12-10': 1 } }, 'en');
+        const darkButtons = darkView.getAllByRole('button');
         expect(darkButtons.length).toBe(1);
         expect(darkButtons[0].props.accessibilityState?.selected).toBe(true);
-        expectTextVisible(dark, '1');
-        expectTextVisible(dark, '10');
-        const darkTree = JSON.stringify(dark.toJSON() ?? darkButtons[0].props);
+        expectTextVisible(darkView, '1');
+        expectTextVisible(darkView, '10');
+        const darkTree = JSON.stringify(darkView.toJSON() ?? darkButtons[0].props);
         expect(darkTree).toContain('#7CFF00');
-        expect(darkTree).toContain('#14181D');
+        expect(darkTree).toContain(dark.surface);
 
         // Light mode: render with ThemeProvider, force light via harness
         function LightHarness() {

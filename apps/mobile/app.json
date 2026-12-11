@@ -3,7 +3,7 @@
     "name": "Trophy Games",
     "slug": "trophy-games",
     "owner": "khanblair",
-    "version": "1.0.4",
+    "version": "1.0.5",
     "orientation": "portrait",
     "icon": "./assets/images/logo.png",
     "scheme": "trophy-games",
@@ -21,7 +21,7 @@
       "package": "com.khanblair.trophygames",
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/logo.png",
-        "backgroundColor": "#0A0C0F"
+        "backgroundColor": "#04070A"
       },
       "permissions": [
         "com.android.vending.BILLING"
@@ -59,7 +59,7 @@
     "splash": {
       "image": "./assets/images/logo.png",
       "resizeMode": "contain",
-      "backgroundColor": "#0A0C0F"
+      "backgroundColor": "#04070A"
     }
   }
 }

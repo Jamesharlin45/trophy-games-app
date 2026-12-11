@@ -50,7 +50,7 @@ export function AppTabs({ tabs, active, onChange, showLabels = true, style }: Ap
                             accessibilityLabel={tab.label}
                             accessibilityRole="button"
                         >
-                            <Ionicons name={tab.name} size={22} color={color} />
+                            <Ionicons name={tab.name} size={18} color={color} />
                             {showLabels ? <Text style={[styles.label, { color }]}>{tab.label}</Text> : null}
                         </PressScale>
                         {isActive ? <View style={[styles.activeBar, { backgroundColor: themeColors.accent }]} /> : null}
@@ -63,10 +63,10 @@ export function AppTabs({ tabs, active, onChange, showLabels = true, style }: Ap
 
 function getStyles() {
     return StyleSheet.create({
-        bar: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-        slot: { flex: 1, alignItems: 'center', minHeight: 56, justifyContent: 'center' },
+        bar: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 36 },
+        slot: { flex: 1, alignItems: 'center', minHeight: 36, justifyContent: 'center' },
         btn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
-        label: { fontSize: 10, fontWeight: '600', letterSpacing: 0.3 },
-        activeBar: { height: 3, width: 16, borderRadius: 1.5 },
+        label: { fontSize: 11, fontWeight: '600', letterSpacing: 0.3 },
+        activeBar: { height: 3, width: 18, borderRadius: 1.5 },
     });
 }
