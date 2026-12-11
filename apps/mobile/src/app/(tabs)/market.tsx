@@ -3,6 +3,7 @@ import { Crown, CheckCircle2, Zap, Trophy, ShieldCheck, CreditCard, Sparkles, Ke
 import type { LucideIcon } from 'lucide-react-native';
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useLocalSearchParams } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import type { ThemeColors } from '../../theme/colors';
 import { useUser } from '../../context/UserContext';
@@ -26,6 +27,8 @@ type MemberStatus = 'none' | 'pending' | 'approved' | 'active' | 'loading';
 function MembershipStoreScreen() {
     const { themeColors, isDark } = useTheme();
     const styles = getStyles(themeColors);
+    const insets = useSafeAreaInsets();
+    const tabBarBottomPadding = 60 + insets.bottom;
     const accent = readableAccent(themeColors);
     // VIP / Premium plan cards use the brand gold, independent of the accent.
     const gold = themeColors.gold;
@@ -371,6 +374,7 @@ function MembershipStoreScreen() {
             <ScrollView
                 ref={scrollRef}
                 showsVerticalScrollIndicator={false}
+                contentContainerStyle={{ paddingBottom: tabBarBottomPadding }}
                 refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accent} />}
             >
                 {/* Email banner: shown after the user skips the post-purchase modal */}

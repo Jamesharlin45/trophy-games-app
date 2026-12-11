@@ -18,6 +18,7 @@ import { Card } from '../../components/design/Card';
 import { Badge } from '../../components/design/Badge';
 import type { BadgeTone } from '../../components/design/Badge';
 import { readableAccent } from '../../components/neon/tokens';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import { radius, spacing, typeScale } from '../../theme/scales';
 import i18n from '../../locales';
@@ -46,21 +47,16 @@ function resultKindOf(result: HistoryMatch['result']): ResultKind {
     return 'pending';
 }
 
-function expiryLabel(value: string | null): string | null {
-    if (!value) return null;
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return null;
-    return date.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
-}
-
 function FreeTipsScreen() {
     const router = useRouter();
     const [selectedLeague, setSelectedLeague] = useState(i18n.t('common.all'));
     const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
     const access = useMembershipAccess();
     const { themeColors } = useTheme();
+    const insets = useSafeAreaInsets();
     const styles = getStyles();
     const accent = readableAccent(themeColors);
+    const tabBarBottomPadding = 60 + insets.bottom;
     const gold = themeColors.gold;
 
     const {
@@ -101,13 +97,6 @@ function FreeTipsScreen() {
             .filter((row) => resultKindOf(row.result) !== 'pending')
             .slice(0, 3);
     }, [historyData]);
-
-    const wins30d = historyData?.wins30d;
-    const losses30d = historyData?.losses30d;
-    const hasStats =
-        typeof wins30d === 'number' &&
-        typeof losses30d === 'number' &&
-        wins30d + losses30d > 0;
 
     const leagueChips = useMemo(() => {
         const counts = new Map<string, number>();
@@ -185,76 +174,8 @@ function FreeTipsScreen() {
         );
     }
 
-    const expires = expiryLabel(access.expiresAt);
-    const membershipText = access.vip
-        ? i18n.t('home.memberVip')
-        : access.paid
-            ? i18n.t('home.memberPremium')
-            : i18n.t('home.memberFree');
-    const membershipColor = access.vip || access.paid ? gold : themeColors.textSecondary;
-
     const header = (
         <View style={styles.header}>
-            <Card style={styles.welcomeCard} testID="home-welcome">
-                <TouchableOpacity
-                    activeOpacity={0.8}
-                    onPress={() => router.push('/market')}
-                    style={styles.welcomePress}
-                    accessibilityRole="button"
-                    accessibilityLabel={i18n.t('home.welcomeOpenStore')}
-                >
-                    <View style={styles.welcomeBody}>
-                        <Text style={[styles.welcomeKicker, { color: themeColors.textSecondary }]}>
-                            {i18n.t('home.welcomeKicker')}
-                        </Text>
-                        <Text style={[styles.welcomeTitle, { color: themeColors.text }]} numberOfLines={1}>
-                            {i18n.t('home.welcomeTitle')}
-                        </Text>
-                        <View style={styles.membershipRow}>
-                            {access.vip || access.paid ? (
-                                <Crown size={12} color={membershipColor} strokeWidth={2.2} />
-                            ) : null}
-                            <Text style={[styles.membershipText, { color: membershipColor }]} numberOfLines={1}>
-                                {membershipText}
-                            </Text>
-                            {expires ? (
-                                <Text style={[styles.membershipText, { color: themeColors.textSecondary }]} numberOfLines={1}>
-                                    · {i18n.t('home.memberExpiry', { date: expires })}
-                                </Text>
-                            ) : null}
-                        </View>
-                    </View>
-                    <ChevronRight size={16} color={themeColors.textSecondary} />
-                </TouchableOpacity>
-            </Card>
-
-            {hasStats ? (
-                <Card style={styles.statsCard} testID="home-stats">
-                    <View style={styles.statCell}>
-                        <Text style={[styles.statValue, { color: themeColors.success }]}>{wins30d}</Text>
-                        <Text style={[styles.statLabel, { color: themeColors.textSecondary }]}>
-                            {i18n.t('home.statsWins')}
-                        </Text>
-                    </View>
-                    <View style={[styles.statDivider, { backgroundColor: themeColors.border }]} />
-                    <View style={styles.statCell}>
-                        <Text style={[styles.statValue, { color: themeColors.danger }]}>{losses30d}</Text>
-                        <Text style={[styles.statLabel, { color: themeColors.textSecondary }]}>
-                            {i18n.t('home.statsLosses')}
-                        </Text>
-                    </View>
-                    <View style={[styles.statDivider, { backgroundColor: themeColors.border }]} />
-                    <View style={styles.statCell}>
-                        <Text style={[styles.statValue, { color: themeColors.text }]}>
-                            {historyData?.strikeRate30d ?? 0}%
-                        </Text>
-                        <Text style={[styles.statLabel, { color: themeColors.textSecondary }]}>
-                            {i18n.t('home.statsWinRate')}
-                        </Text>
-                    </View>
-                </Card>
-            ) : null}
-
             {!access.vip && !access.paid ? (
                 <TouchableOpacity
                     testID="home-premium-banner"
@@ -436,7 +357,7 @@ function FreeTipsScreen() {
             {loading ? (
                 <ScrollView
                     style={styles.scroll}
-                    contentContainerStyle={styles.headerScroll}
+                    contentContainerStyle={[styles.headerScroll, { paddingBottom: tabBarBottomPadding }]}
                     showsVerticalScrollIndicator={false}
                 >
                     {header}
@@ -448,7 +369,7 @@ function FreeTipsScreen() {
                     access={{ paid: access.paid, vip: access.vip }}
                     selectedDate={selectedDate}
                     style={styles.fixtureList}
-                    contentContainerStyle={styles.scrollContent}
+                    contentContainerStyle={[styles.scrollContent, { paddingBottom: tabBarBottomPadding }]}
                     ListHeaderComponent={header}
                     ListFooterComponent={footer}
                     refreshControl={
@@ -463,7 +384,7 @@ function FreeTipsScreen() {
             ) : (
                 <ScrollView
                     style={styles.scroll}
-                    contentContainerStyle={styles.emptyScroll}
+                    contentContainerStyle={[styles.emptyScroll, { paddingBottom: tabBarBottomPadding }]}
                     showsVerticalScrollIndicator={false}
                     refreshControl={
                         <RefreshControl
@@ -511,76 +432,15 @@ function getStyles() {
             paddingBottom: spacing.md,
         },
         header: {
-            paddingTop: spacing.md,
+            paddingTop: 8,
             gap: spacing.md,
-        },
-        welcomeCard: {
-            padding: 0,
-        },
-        welcomePress: {
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: spacing.sm,
-            minHeight: 80,
-            paddingHorizontal: spacing.md,
-            paddingVertical: spacing.md,
-        },
-        welcomeBody: {
-            flex: 1,
-            minWidth: 0,
-            gap: 2,
-        },
-        welcomeKicker: {
-            fontSize: typeScale.micro,
-            fontWeight: '700',
-            letterSpacing: 0.7,
-            textTransform: 'uppercase',
-        },
-        welcomeTitle: {
-            fontSize: typeScale.base,
-            fontWeight: '700',
-        },
-        membershipRow: {
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: spacing.xs,
-            minWidth: 0,
-        },
-        membershipText: {
-            fontSize: typeScale.secondary,
-            fontWeight: '600',
-        },
-        statsCard: {
-            flexDirection: 'row',
-            alignItems: 'center',
-            minHeight: 60,
-            paddingVertical: spacing.sm,
-        },
-        statCell: {
-            flex: 1,
-            alignItems: 'center',
-            gap: 1,
-        },
-        statValue: {
-            fontSize: typeScale.number,
-            fontWeight: '800',
-            fontVariant: ['tabular-nums'],
-        },
-        statLabel: {
-            fontSize: typeScale.micro,
-            fontWeight: '700',
-            letterSpacing: 0.4,
-            textTransform: 'uppercase',
-        },
-        statDivider: {
-            width: 1,
-            height: 28,
         },
         premiumBanner: {
             flexDirection: 'row',
             alignItems: 'center',
             gap: spacing.sm,
             minHeight: 64,
+            maxHeight: 64,
             paddingHorizontal: spacing.md,
             borderRadius: radius.card,
             borderWidth: 1,

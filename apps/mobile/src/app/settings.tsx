@@ -1,5 +1,6 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useUser } from '../context/UserContext';
@@ -20,12 +21,16 @@ export default function SettingsScreen() {
     const { locale, setLocale } = useLanguage();
     const { logout } = useUser();
     const { showSignOutConfirm, joinTelegram } = useDialog();
+    const insets = useSafeAreaInsets();
     const styles = getStyles();
 
     const languages = tArray<{ code: string; name: string }>('settings.languages');
 
     return (
-        <ScrollView style={[styles.container, { backgroundColor: themeColors.background }]}>
+        <ScrollView
+            style={[styles.container, { backgroundColor: themeColors.background }]}
+            contentContainerStyle={{ paddingTop: insets.top }}
+        >
             <View style={styles.header}>
                 <Ionicons name="settings-outline" size={22} color={themeColors.onSurface} />
                 <Text style={[styles.title, { color: themeColors.onSurface }]}>{i18n.t('settings.title')}</Text>
