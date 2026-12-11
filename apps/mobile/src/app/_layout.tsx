@@ -1,7 +1,7 @@
 import '../lib/crashReporter';
 import { useEffect, useState, useCallback } from 'react';
 import { View, TouchableOpacity, StyleSheet, Text, Platform, Image } from 'react-native';
-import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import * as NavigationBar from 'expo-navigation-bar';
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
@@ -105,7 +105,6 @@ function AppContent() {
     }, [pathname]);
     const { username, isLoading: isUserLoading } = useUser();
     const { expoPushToken } = usePushNotifications();
-    const insets = useSafeAreaInsets();
     const styles = getStyles(themeColors);
     // The 52px compact header. Native stack `headerStyle` only exposes the
     // background colour, so the height travels through a small typed helper.
@@ -219,7 +218,7 @@ function AppContent() {
         <DialogProvider>
         <ThemeProvider value={isDark ? DarkTheme : DefaultTheme}>
             <StatusBar style={isDark ? 'light' : 'dark'} />
-            <View style={[styles.container, { backgroundColor: themeColors.background, paddingTop: insets.top }]}>
+            <View style={[styles.container, { backgroundColor: themeColors.background, paddingTop: 0 }]}>
                 <AppErrorBoundary>
                 <Stack screenOptions={{
                     headerStyle,

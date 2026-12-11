@@ -17,6 +17,7 @@ import { DatePickerStrip } from '../../components/DatePickerStrip';
 import { SkeletonList } from '../../components/Skeleton';
 import { Badge, type BadgeTone } from '../../components/design/Badge';
 import { isTierLocked, type BadgeTier } from '../../components/TierBadge';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import type { ThemeColors } from '../../theme/colors';
 import { typography } from '../../theme/typography';
@@ -100,6 +101,8 @@ function WinsScreen() {
     const router = useRouter();
     const { themeColors } = useTheme();
     const styles = getStyles(themeColors);
+    const insets = useSafeAreaInsets();
+    const tabBarBottomPadding = 60 + insets.bottom;
     const accent = readableAccent(themeColors);
     const blue = onColor(themeColors.blue10);
     const [refreshing, setRefreshing] = useState(false);
@@ -300,7 +303,7 @@ function WinsScreen() {
                     lockFinished
                     selectedDate={selectedDate}
                     style={styles.content}
-                    contentContainerStyle={styles.scrollContent}
+                    contentContainerStyle={[styles.scrollContent, { paddingBottom: tabBarBottomPadding }]}
                     refreshControl={
                         <RefreshControl
                             refreshing={refreshing}
@@ -347,7 +350,7 @@ function WinsScreen() {
                     }}
                 />
             ) : (
-                <ScrollView contentContainerStyle={styles.emptyContainer} refreshControl={
+                <ScrollView contentContainerStyle={[styles.emptyContainer, { paddingBottom: tabBarBottomPadding }]} refreshControl={
                     <RefreshControl
                         refreshing={refreshing}
                         onRefresh={onRefresh}

@@ -33,6 +33,20 @@ jest.mock('expo-sharing', () => ({ isAvailableAsync: async () => false, shareAsy
 jest.mock('expo-linking', () => ({ openURL: async () => true }));
 jest.mock('expo-clipboard', () => ({ setStringAsync: async () => true, getStringAsync: async () => '' }));
 jest.mock('../src/api/footystats', () => ({ fetchMatchStats: async () => null }));
+
+// The real useSafeAreaInsets throws without a provider; screens need it.
+jest.mock('react-native-safe-area-context', () => {
+    const ReactModule = require('react');
+    const { View: HostView } = require('react-native');
+    return {
+        __esModule: true,
+        SafeAreaProvider: ({ children }: { children?: unknown }) =>
+            ReactModule.createElement(HostView, null, children),
+        SafeAreaView: ({ children, ...props }: { children?: unknown; [k: string]: unknown }) =>
+            ReactModule.createElement(HostView, props, children),
+        useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+    };
+});
 jest.mock('../src/api/client', () => {
     const actual = jest.requireActual('../src/api/client');
     return require('./helpers/mockModules').createApiMock(actual);

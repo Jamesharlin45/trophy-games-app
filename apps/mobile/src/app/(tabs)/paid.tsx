@@ -9,6 +9,7 @@ import { SkeletonList } from '../../components/Skeleton';
 import { NeonButton } from '../../components/neon/NeonButton';
 import { PlanCard } from '../../components/neon/PlanCard';
 import { onColor, readableAccent } from '../../components/neon/tokens';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import type { ThemeColors } from '../../theme/colors';
 import { useUser } from '../../context/UserContext';
@@ -40,6 +41,8 @@ const isAlreadyPendingReason = (reason: string | undefined): boolean =>
 function PaidTipsScreen() {
     const { themeColors } = useTheme();
     const styles = getStyles(themeColors);
+    const insets = useSafeAreaInsets();
+    const tabBarBottomPadding = 60 + insets.bottom;
     const accent = readableAccent(themeColors);
     const orange = onColor(themeColors.orange9);
     const router = useRouter();
@@ -318,7 +321,7 @@ function PaidTipsScreen() {
                 behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
             >
                 <ScrollView
-                    contentContainerStyle={styles.gateContainer}
+                    contentContainerStyle={[styles.gateContainer, { paddingBottom: tabBarBottomPadding }]}
                     keyboardShouldPersistTaps='handled'
                     showsVerticalScrollIndicator={false}
                 >
@@ -503,7 +506,7 @@ function PaidTipsScreen() {
                     access={{ paid: memberStatus === 'active', vip: false }}
                     selectedDate={selectedDate}
                     style={styles.content}
-                    contentContainerStyle={styles.scrollContent}
+                    contentContainerStyle={[styles.scrollContent, { paddingBottom: tabBarBottomPadding }]}
                     refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accent} colors={[accent]} />}
                     ListHeaderComponent={
                         <View style={styles.sectionHeader}>
@@ -513,7 +516,7 @@ function PaidTipsScreen() {
                     }
                 />
             ) : (
-                <ScrollView contentContainerStyle={styles.emptyContainer}>
+                <ScrollView contentContainerStyle={[styles.emptyContainer, { paddingBottom: tabBarBottomPadding }]}>
                     <View style={[styles.emptyIconWrapper, { backgroundColor: themeColors.surfaceElevated }]}>
                         <DollarSign size={36} color={themeColors.mutedText} />
                     </View>

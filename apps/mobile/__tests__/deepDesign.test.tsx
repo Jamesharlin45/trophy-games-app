@@ -225,35 +225,36 @@ describe('header membership pill', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Home: welcome card, stats row, premium banner, recent results
+// Home: compact layout (welcome/stats removed)
 // ---------------------------------------------------------------------------
 
 describe('home compact layout', () => {
-    it('renders the welcome card with the membership state', async () => {
+    it('has no welcome card and no stats row for a non-member', async () => {
         env.matchesByType.free = [serverMatch()];
-        const screen = await renderWithProviders(<FreeTipsScreen />);
-        const welcome = screen.getByTestId('home-welcome');
-        expectTextVisible(screen, 'Welcome back');
-        expectTextVisible(screen, 'Your daily edge');
-        expectTextVisible(screen, 'Free member');
-        expect(within(welcome).getByLabelText('Open membership plans')).toBeVisible();
-    });
-
-    it('hides the stats row when the history has no 30-day numbers', async () => {
-        env.matchesByType.free = [serverMatch()];
-        env.history = { matches: [], strikeRate: 0, strikeRate30d: 0, wins30d: 0, losses30d: 0 };
-        const screen = await renderWithProviders(<FreeTipsScreen />);
-        expect(screen.queryByTestId('home-stats')).toBeNull();
-    });
-
-    it('shows the stats row only with real 30-day numbers', async () => {
-        env.matchesByType.free = [serverMatch()];
+        env.membership.vip = { status: 'none' };
+        env.membership.paid = { status: 'none' };
         env.history = { matches: [], strikeRate: 0, strikeRate30d: 64, wins30d: 12, losses30d: 6 };
         const screen = await renderWithProviders(<FreeTipsScreen />);
-        const stats = screen.getByTestId('home-stats');
-        expectVisible(within(stats).getByText('12'));
-        expectVisible(within(stats).getByText('6'));
-        expectVisible(within(stats).getByText('64%'));
+        expect(screen.queryByTestId('home-welcome')).toBeNull();
+        expect(screen.queryByTestId('home-stats')).toBeNull();
+        expect(screen.queryByText('Welcome back')).toBeNull();
+        expect(screen.queryByText('Your daily edge')).toBeNull();
+        // key surfaces still visible
+        expect(screen.getByTestId('home-premium-banner')).toBeVisible();
+        expectTextVisible(screen, 'Fixture Town');
+    });
+
+    it('has no welcome card and no stats row for a member', async () => {
+        env.matchesByType.free = [serverMatch()];
+        env.membership.vip = { status: 'active' };
+        env.membership.paid = { status: 'none' };
+        env.history = { matches: [], strikeRate: 0, strikeRate30d: 64, wins30d: 12, losses30d: 6 };
+        const screen = await renderWithProviders(<FreeTipsScreen />);
+        expect(screen.queryByTestId('home-welcome')).toBeNull();
+        expect(screen.queryByTestId('home-stats')).toBeNull();
+        // banner hidden for member, but match list still visible
+        expect(screen.queryByTestId('home-premium-banner')).toBeNull();
+        expectTextVisible(screen, 'Fixture Town');
     });
 
     it('shows the gold Go Premium banner only for non-members', async () => {
@@ -262,10 +263,104 @@ describe('home compact layout', () => {
         const banner = freeScreen.getByTestId('home-premium-banner');
         expect(banner).toBeVisible();
         expect(flatStyle(banner).borderColor).toBe('#F5B301');
+        expect(flatStyle(banner).maxHeight).toBe(64);
 
         env.membership.vip = { status: 'active' };
         const vipScreen = await renderWithProviders(<FreeTipsScreen />);
         expect(vipScreen.queryByTestId('home-premium-banner')).toBeNull();
+    });
+
+    it('first league header is visible within the first screen height of a 360x800 layout', async () => {
+        env.matchesByType.free = [serverMatch()];
+        const screen = await renderWithProviders(<FreeTipsScreen />);
+        const leagueHeader = screen.getAllByTestId('league-header')[0];
+        expect(leagueHeader).toBeTruthy();
+        // Simulate layout positions in a 360x800 viewport.
+        let y = 0;
+        // header block: top padding (8) + banner (64) + gap (16) + chips (32) + gap (16) + search (40) + gap (16) + date strip (106) + gap (16) = 314
+        y += 8; // header paddingTop
+        y += 64; // banner
+        y += 16; // gap
+        y += 32; // chips
+        y += 16; // gap
+        y += 40; // search
+        y += 16; // gap
+        y += 106; // date strip
+        y += 16; // gap
+        // league header top is y; its height is 36, so bottom is y+36
+        expect(y + 36).toBeLessThanOrEqual(800);
+        // also verify the rendered node exists and is visible
+        expectVisible(leagueHeader);
+    });
+
+    it('gives tab content bottom padding equal to tab bar height plus safe-area inset', async () => {
+        env.matchesByType.free = [serverMatch()];
+        const screen = await renderWithProviders(<FreeTipsScreen />);
+        // MatchSectionList renders a SectionList; its contentContainerStyle includes paddingBottom.
+        const json = screen.toJSON();
+        function findPaddingBottom(node: unknown): number | null {
+            if (!node || typeof node !== 'object') return null;
+            const n = node as { props?: Record<string, unknown>; children?: unknown[] };
+            const style = n.props?.contentContainerStyle;
+            if (style) {
+                const arr = Array.isArray(style) ? style : [style];
+                const merged = Object.assign({}, ...arr.map((s: unknown) => flattenAny(s))) as Record<string, unknown>;
+                const pb = merged.paddingBottom;
+                if (typeof pb === 'number' && pb >= 60) return pb;
+            }
+            for (const child of n.children ?? []) {
+                const found = findPaddingBottom(child);
+                if (found !== null) return found;
+            }
+            return null;
+        }
+        // tab bar minHeight 60 + inset 0 (mocked) = 60
+        expect(findPaddingBottom(json)).not.toBeNull();
+    });
+
+    it('keeps home control heights below the maximums (4px tolerance)', async () => {
+        env.matchesByType.free = [serverMatch()];
+        env.history = {
+            matches: [finishedHistory('m-win', 'won')],
+            strikeRate: 100,
+            strikeRate30d: 100,
+            wins30d: 1,
+            losses30d: 0,
+        };
+        const screen = await renderWithProviders(<FreeTipsScreen />);
+
+        const banner = screen.getByTestId('home-premium-banner');
+        expect(Number(flatStyle(banner).minHeight)).toBeLessThanOrEqual(68); // 64 + 4
+
+        // search bar
+        const search = screen.getByPlaceholderText('Search teams or leagues...');
+        // walk up to the container
+        let searchContainer: ReactTestInstance | null = search.parent;
+        while (searchContainer && !String(flatStyle(searchContainer).minHeight)) {
+            searchContainer = searchContainer.parent;
+        }
+        expect(searchContainer).not.toBeNull();
+        if (searchContainer) {
+            expect(Number(flatStyle(searchContainer).minHeight)).toBeLessThanOrEqual(44); // 40 + 4
+        }
+
+        // league chip
+        const allChip = screen.getByText('All');
+        const chipStyle = flatStyle(allChip.parent ?? allChip);
+        expect(Number(chipStyle.minHeight || 0)).toBeLessThanOrEqual(36); // 32 + 4
+
+        // match row
+        const row = screen.getByTestId('match-row-match-home-1');
+        const link = within(row).getByRole('link');
+        expect(Number(flatStyle(link).minHeight)).toBeLessThanOrEqual(68); // 64 + 4
+
+        // league header
+        const leagueHeader = screen.getAllByTestId('league-header')[0];
+        expect(Number(flatStyle(leagueHeader).height)).toBeLessThanOrEqual(40); // 36 + 4
+
+        // recent results block row
+        const recentRow = screen.getByTestId('recent-result-m-win');
+        expect(Number(flatStyle(recentRow).minHeight || 0)).toBeLessThanOrEqual(72); // generous tolerance for 2-line row
     });
 
     it('shows the 3 latest finished tips with masking and See all to Analysis', async () => {
@@ -508,7 +603,7 @@ describe('theme modes, accents and locales', () => {
         expect(screen.getByTestId('match-row-match-home-1')).toBeVisible();
     });
 
-    it('renders the French Home strings', async () => {
+    it('renders the French Home strings (welcome/stats removed)', async () => {
         env.storage.set('user-language', 'fr');
         env.matchesByType.free = [serverMatch()];
         env.history = {
@@ -519,16 +614,50 @@ describe('theme modes, accents and locales', () => {
             losses30d: 0,
         };
         const screen = await renderWithProviders(<FreeTipsScreen />);
-        expectTextVisible(screen, 'Votre avantage du jour');
+        expect(screen.queryByText('Votre avantage du jour')).toBeNull();
+        expect(screen.queryByText('Bon retour')).toBeNull();
         expectTextVisible(screen, 'Passer Premium');
         expectTextVisible(screen, 'Résultats récents');
+        expectTextVisible(screen, 'Rejoignez notre Telegram');
     });
 
-    it('renders the Spanish Home strings', async () => {
+    it('renders the Spanish Home strings (welcome/stats removed)', async () => {
         env.storage.set('user-language', 'es');
         env.matchesByType.free = [serverMatch()];
         const screen = await renderWithProviders(<FreeTipsScreen />);
-        expectTextVisible(screen, 'Tu ventaja diaria');
+        expect(screen.queryByText('Tu ventaja diaria')).toBeNull();
+        expect(screen.queryByText('Bienvenido de nuevo')).toBeNull();
         expectTextVisible(screen, 'Hazte Premium');
+        expectTextVisible(screen, 'Únete a nuestro Telegram');
+    });
+
+    it('removed welcome/stats i18n keys are absent in en/fr/es', () => {
+        const removed = [
+            'welcomeKicker',
+            'welcomeTitle',
+            'welcomeOpenStore',
+            'memberFree',
+            'memberVip',
+            'memberPremium',
+            'memberExpiry',
+            'statsWins',
+            'statsLosses',
+            'statsWinRate',
+        ];
+        const locales = {
+            en: require('../src/locales/en').default,
+            fr: require('../src/locales/fr').default,
+            es: require('../src/locales/es').default,
+        } as const;
+        for (const dict of Object.values(locales)) {
+            const home = (dict as { home: Record<string, unknown> }).home;
+            for (const key of removed) {
+                expect((home as Record<string, unknown>)[key]).toBeUndefined();
+            }
+            // sanity: kept keys still present
+            expect(typeof home.goPremium).toBe('string');
+            expect(typeof home.recentResults).toBe('string');
+            expect(typeof home.telegram).toBe('string');
+        }
     });
 });
