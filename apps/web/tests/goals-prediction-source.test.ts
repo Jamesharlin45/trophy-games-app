@@ -122,112 +122,158 @@ describe('prediction-source', () => {
     });
 });
 
-describe('runGoalsPredictions request estimate', () => {
-    it('uses one prediction request per selected match and never exceeds the estimate', async () => {
-        const rows = Array.from({ length: 5 }, (_, index) => matchRow(index));
-        const db = createFakeDb({ matches: rows });
-        const requested: number[] = [];
+describe('runGoalsPredictions (DB cache + Gemini fallback, no API-Football)', () => {
+    it('uses cached team form from DB and does not call API-Football/Gemini', async () => {
+        const rows = Array.from({ length: 2 }, (_, index) => matchRow(index));
+        const teamRecent = [] as Record<string, unknown>[];
+        for (const row of rows) {
+            for (const venue of ['home', 'away'] as const) {
+                const teamId = venue === 'home' ? row.home_team_id : row.away_team_id;
+                teamRecent.push({
+                    id: `${teamId}-${venue}`,
+                    team_id: teamId,
+                    venue,
+                    scope: 'all',
+                    fixtures: Array.from({ length: 5 }, (_, i) => ({
+                        fixtureId: i + 1,
+                        date: `2026-12-0${i + 1}T12:00:00Z`,
+                        leagueId: 39,
+                        league: 'Test League',
+                        opponentId: 99,
+                        opponent: 'Opp',
+                        venue,
+                        goalsFor: 2,
+                        goalsAgainst: 1,
+                        result: 'W',
+                        score: '2-1',
+                    })),
+                    complete: true,
+                    fetched_at: '2026-12-09T00:00:00Z',
+                    expires_at: '2026-12-10T00:00:00Z',
+                    source: 'gemini',
+                });
+            }
+        }
+        const db = createFakeDb({ matches: rows, team_recent_results: teamRecent });
+        let geminiCalls = 0;
 
         const result = await runGoalsPredictions(
             db.client,
             { date: DATE, matchIds: rows.map((row) => String(row.external_id)), useAi: false },
             {
-                fetchPrediction: async (fixtureId) => {
-                    requested.push(fixtureId);
-                    return successfulPrediction();
+                now: () => '2026-12-09T10:00:00.000Z',
+                fetchGeminiContext: async () => {
+                    geminiCalls += 1;
+                    return { ok: true };
                 },
             },
         );
 
-        expect(requested).toHaveLength(3);
-        expect(result.cards).toHaveLength(3);
-        expect(result.sequenceSource).toBe('predictions');
-        expect(result.requestEstimate).toBe(3);
-        expect(result.apiRequestsUsed).toBeLessThanOrEqual(result.requestEstimate);
-        expect(result.apiRequestsUsed).toBe(3);
+        expect(geminiCalls).toBe(0);
+        expect(result.cards).toHaveLength(2);
+        expect(result.apiRequestsUsed).toBe(0);
+        expect(result.requestEstimate).toBe(0);
+        expect(result.sequenceSource === 'cache' || result.sequenceSource === 'gemini' || result.sequenceSource === 'mixed').toBe(true);
+        expect(result.cards[0].prediction?.picks.headline).toBe('correct_score');
+        expect(result.cards[0].prediction?.picks.correctScore.selection).toBeTruthy();
     });
 
-    it('uses one prediction request and stops when the gateway refuses', async () => {
-        const rows = Array.from({ length: 3 }, (_, index) => matchRow(index));
+    it('calls Gemini fallback when cache is missing and uses returned form', async () => {
+        const rows = [matchRow(0)];
         const db = createFakeDb({ matches: rows });
-        const requested: number[] = [];
+        let geminiCalls = 0;
 
         const result = await runGoalsPredictions(
             db.client,
-            { date: DATE, matchIds: rows.map((row) => String(row.external_id)), useAi: false },
+            { date: DATE, matchIds: [String(rows[0].external_id)], useAi: true },
             {
-                fetchPrediction: async (fixtureId) => {
-                    requested.push(fixtureId);
-                    return { ok: false, error: 'Daily cap reached', budgetStopped: true };
+                now: () => '2026-12-09T10:00:00.000Z',
+                fetchGeminiContext: async (input) => {
+                    geminiCalls += 1;
+                    return {
+                        ok: true,
+                        model: 'gemini-2.5-flash',
+                        homeMatches: Array.from({ length: 5 }, (_, i) => ({
+                            fixtureId: -(i + 1),
+                            date: `2026-12-0${i + 1}T12:00:00Z`,
+                            leagueId: 39,
+                            league: 'Test League',
+                            opponentId: null,
+                            opponent: `H Opp ${i + 1}`,
+                            venue: 'home' as const,
+                            goalsFor: 2,
+                            goalsAgainst: 0,
+                            result: 'W' as const,
+                            score: '2-0',
+                        })),
+                        awayMatches: Array.from({ length: 5 }, (_, i) => ({
+                            fixtureId: -(i + 100),
+                            date: `2026-12-0${i + 1}T12:00:00Z`,
+                            leagueId: 39,
+                            league: 'Test League',
+                            opponentId: null,
+                            opponent: `A Opp ${i + 1}`,
+                            venue: 'away' as const,
+                            goalsFor: 0,
+                            goalsAgainst: 1,
+                            result: 'L' as const,
+                            score: '0-1',
+                        })),
+                        explanation: {
+                            used: true,
+                            fallback: false,
+                            bestCorrectScore: input.correctScorePick.selection,
+                            bestOverUnder: input.overUnderPick.line !== null && (input.overUnderPick.selection === 'over' || input.overUnderPick.selection === 'under')
+                                ? { line: input.overUnderPick.line, selection: input.overUnderPick.selection }
+                                : undefined,
+                            reasoning: ['Primary: correct score is strongest.', 'Secondary: under fits away form.', 'Gemini web search grounded the form.'],
+                            risk: 'medium' as const,
+                            model: 'gemini-2.5-flash',
+                        },
+                    };
                 },
             },
         );
 
-        expect(requested).toHaveLength(1);
+        expect(geminiCalls).toBe(1);
+        expect(result.apiRequestsUsed).toBe(0);
         expect(result.cards).toHaveLength(1);
-        expect(result.cards[0].prediction).toBeNull();
-        expect(result.budgetStopped).toBeDefined();
-        expect(result.apiRequestsUsed).toBe(1);
-        expect(result.apiRequestsUsed).toBeLessThanOrEqual(result.requestEstimate);
+        const card = result.cards[0];
+        expect(card.usedGeminiFallback).toBe(true);
+        expect(card.sequenceSource === 'gemini' || card.sequenceSource === 'mixed').toBe(true);
+        expect(card.prediction?.picks.headline).toBe('correct_score');
+        expect(card.prediction?.picks.correctScore.selection).toBeTruthy();
+        expect(card.prediction?.model.home.found).toBe(5);
+        expect(card.prediction?.model.away.found).toBe(5);
+        expect(card.prediction?.ai?.used).toBe(true);
+        expect(card.prediction?.ai?.reasoning[0].toLowerCase()).toContain('correct score');
+
+        // Cached for reuse
+        const cache = db.rows('team_recent_results') as Array<Record<string, unknown>>;
+        expect(cache.length).toBe(2);
+        expect(cache.every((row) => row.source === 'gemini')).toBe(true);
     });
 
-    it('uses two requests per match only in exact mode and stops on refusal', async () => {
-        const rows = Array.from({ length: 3 }, (_, index) => matchRow(index));
+    it('degrades gracefully when Gemini fails (no API-Football calls)', async () => {
+        const rows = [matchRow(0)];
         const db = createFakeDb({ matches: rows });
-        const requested: Array<'home' | 'away'> = [];
 
         const result = await runGoalsPredictions(
             db.client,
+            { date: DATE, matchIds: [String(rows[0].external_id)], useAi: true },
             {
-                date: DATE,
-                matchIds: rows.map((row) => String(row.external_id)),
-                useAi: false,
-                exactSequences: true,
-            },
-            {
-                loadRecentResults: async (_db, input) => {
-                    requested.push(input.venue);
-                    return emptyRecent(input.venue, 1, {
-                        refused: true,
-                        budgetStopped: 'Gateway paused',
-                    });
-                },
+                fetchGeminiContext: async () => ({ ok: false, error: 'Missing GEMINI_API_KEY for web-search fallback.' }),
             },
         );
 
-        // The first team's refusal stops the run before the away attempt.
-        expect(requested).toEqual(['home']);
+        expect(result.apiRequestsUsed).toBe(0);
         expect(result.cards).toHaveLength(1);
-        expect(result.sequenceSource).toBe('exact');
-        expect(result.requestEstimate).toBe(6);
-        expect(result.apiRequestsUsed).toBe(1);
-        expect(result.apiRequestsUsed).toBeLessThanOrEqual(result.requestEstimate);
-    });
-
-    it('accounts for two requests per match when exact mode succeeds', async () => {
-        const rows = Array.from({ length: 3 }, (_, index) => matchRow(index));
-        const db = createFakeDb({ matches: rows });
-        let loadCalls = 0;
-
-        const result = await runGoalsPredictions(
-            db.client,
-            {
-                date: DATE,
-                matchIds: rows.map((row) => String(row.external_id)),
-                useAi: false,
-                exactSequences: true,
-            },
-            {
-                loadRecentResults: async (_db, input) => {
-                    loadCalls += 1;
-                    return emptyRecent(input.venue, 1);
-                },
-            },
-        );
-
-        expect(loadCalls).toBe(6);
-        expect(result.requestEstimate).toBe(6);
-        expect(result.apiRequestsUsed).toBe(6);
-        expect(result.apiRequestsUsed).toBeLessThanOrEqual(result.requestEstimate);
+        const card = result.cards[0];
+        expect(card.usedGeminiFallback).toBe(true);
+        expect(card.prediction).not.toBeNull();
+        expect(card.prediction?.picks.correctScore.selection).toBeTruthy();
+        expect(card.prediction?.ai?.used).toBe(false);
+        expect(card.missingFields?.some((f) => f.includes('Gemini fallback failed') || f.includes('missing cached'))).toBe(true);
+        expect(result.errors.some((e) => e.includes('GEMINI_API_KEY'))).toBe(true);
     });
 });

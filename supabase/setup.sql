@@ -456,13 +456,19 @@ CREATE TABLE IF NOT EXISTS team_recent_results (
     fixtures jsonb NOT NULL DEFAULT '[]'::jsonb,
     complete boolean NOT NULL DEFAULT false,
     fetched_at timestamptz NOT NULL DEFAULT now(),
-    expires_at timestamptz NOT NULL
+    expires_at timestamptz NOT NULL,
+    source text NULL,
+    meta jsonb NULL
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS team_recent_results_by_key
     ON team_recent_results (team_id, venue, scope);
 CREATE INDEX IF NOT EXISTS team_recent_results_by_expiry
     ON team_recent_results (expires_at);
+
+-- Additive columns for Gemini web-search fallback provenance (safe to re-run).
+ALTER TABLE team_recent_results ADD COLUMN IF NOT EXISTS source text NULL;
+ALTER TABLE team_recent_results ADD COLUMN IF NOT EXISTS meta jsonb NULL;
 
 ALTER TABLE team_recent_results ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON team_recent_results FROM PUBLIC, anon, authenticated;

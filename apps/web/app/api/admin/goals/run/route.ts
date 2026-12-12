@@ -2,10 +2,6 @@ import { NextResponse } from 'next/server';
 import { createDb } from '@/lib/db/client';
 import { requireAdmin } from '@/lib/admin-auth';
 import { runGoalsPredictions } from '@/lib/goals/run';
-import {
-    getApiFootballBlockMessage,
-    getApiFootballBudgetSnapshot,
-} from '@/lib/api-football-hub';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,6 +11,7 @@ function stringArray(value: unknown): string[] {
 }
 
 // POST /api/admin/goals/run — compute the model for the selected fixtures.
+// Prediction runs use DB cache + Gemini/OpenRouter fallback only (no API-Football).
 export async function POST(request: Request) {
     const denied = await requireAdmin(request);
     if (denied) return denied;
@@ -33,29 +30,12 @@ export async function POST(request: Request) {
     const record = body as Record<string, unknown>;
     const date = typeof record.date === 'string' ? record.date.trim() : '';
     const matchIds = stringArray(record.matchIds);
+    const provider = record.provider === 'openrouter' ? 'openrouter' : 'gemini';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
         return NextResponse.json({ error: 'A date (YYYY-MM-DD) is required' }, { status: 400 });
     }
     if (matchIds.length === 0) {
         return NextResponse.json({ error: 'Select at least one fixture' }, { status: 400 });
-    }
-
-    const block = await getApiFootballBlockMessage(db);
-    if (block) {
-        const snapshot = await getApiFootballBudgetSnapshot(db);
-        return NextResponse.json({
-            ok: true,
-            skipped: true,
-            reason: block.reason,
-            message: block.message,
-            cards: [],
-            apiRequestsUsed: 0,
-            requestEstimate: 0,
-            sequenceSource: record.exactSequences === true ? 'exact' : 'predictions',
-            remaining: snapshot.effectiveRemaining,
-            budgetStopped: block.message,
-            errors: [block.message],
-        });
     }
 
     try {
@@ -65,6 +45,7 @@ export async function POST(request: Request) {
             useAi: record.useAi !== false,
             sameLeagueOnly: record.sameLeagueOnly === true,
             exactSequences: record.exactSequences === true,
+            provider,
         });
         return NextResponse.json(result);
     } catch (error) {
