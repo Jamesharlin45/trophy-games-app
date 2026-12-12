@@ -35,7 +35,7 @@ export interface TeamRecentResults {
     complete: boolean;
     found: number;
     requested: number;
-    source: 'cache' | 'api' | 'predictions' | 'none';
+    source: 'cache' | 'api' | 'predictions' | 'gemini' | 'openrouter' | 'none';
     apiRequests: number;
     /** Fields the prediction payload did not report (cheap source only). */
     missingFields?: string[];
@@ -167,9 +167,17 @@ export interface GoalPredictionCard {
     prediction: GoalPrediction | null;
     error?: string;
     /** Which sequence source produced the card. */
-    sequenceSource?: 'predictions' | 'exact';
+    sequenceSource?: 'predictions' | 'exact' | 'gemini' | 'openrouter' | 'cache' | 'mixed';
     /** Prediction fields that were unavailable (shown in the admin card). */
     missingFields?: string[];
+    /** True when Gemini web-search grounding filled missing team form. */
+    usedGeminiFallback?: boolean;
+    /** True when OpenRouter web-search filled missing team form. */
+    usedOpenRouterFallback?: boolean;
+    /** Which AI provider produced the fallback, when any. */
+    fallbackProvider?: 'gemini' | 'openrouter';
+    /** Human-readable fallback note for the UI. */
+    fallbackNote?: string;
 }
 
 export interface GoalsRunResult {
@@ -177,8 +185,8 @@ export interface GoalsRunResult {
     apiRequestsUsed: number;
     /** Upper bound of API requests this run could spend. */
     requestEstimate: number;
-    /** Cheap /predictions source (1/match) vs exact team fixtures (2/match). */
-    sequenceSource: 'predictions' | 'exact';
+    /** Primary sequence source used for the run. */
+    sequenceSource: 'predictions' | 'exact' | 'gemini' | 'openrouter' | 'cache' | 'mixed';
     remaining: number | null;
     budgetStopped: string | null;
     errors: string[];

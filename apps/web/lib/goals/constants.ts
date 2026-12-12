@@ -17,3 +17,17 @@ export const EXACT_REQUESTS_PER_MATCH_ESTIMATE = 2;
 export const MAX_REQUESTS_PER_MATCH_ESTIMATE = EXACT_REQUESTS_PER_MATCH_ESTIMATE;
 /** Never start another API-Football request below this many remaining. */
 export const MIN_API_REQUESTS_REMAINING = 15;
+
+/** Default Gemini model for grounded team-form fallback + explanation. */
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+/** Gemini request timeout (ms). */
+export const GEMINI_TIMEOUT_MS = 15000;
+/** Cache TTL for Gemini-fetched team form (24h). */
+export const GEMINI_FORM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Default OpenRouter model for grounded team-form fallback + explanation. */
+export const DEFAULT_OPENROUTER_MODEL = 'meta-llama/llama-3.3-70b-instruct:free';
+/** OpenRouter request timeout (ms). */
+export const OPENROUTER_TIMEOUT_MS = 20000;
+/** Cache TTL for OpenRouter-fetched team form (24h). */
+export const OPENROUTER_FORM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;

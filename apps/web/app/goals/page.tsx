@@ -145,6 +145,7 @@ export default function GoalsPredictorPage() {
     const [exactSequences, setExactSequences] = useState(false);
     const [loadingFixtures, setLoadingFixtures] = useState(false);
     const [running, setRunning] = useState(false);
+    const [runProvider, setRunProvider] = useState<'gemini' | 'openrouter'>('gemini');
     const [savingId, setSavingId] = useState<string | null>(null);
     const [publishingId, setPublishingId] = useState<string | null>(null);
     const [runErrors, setRunErrors] = useState<string[]>([]);
@@ -234,12 +235,13 @@ export default function GoalsPredictorPage() {
         });
     }, []);
 
-    const runIds = useCallback(async (ids: string[], replaceFixtureId?: string) => {
+    const runIds = useCallback(async (ids: string[], replaceFixtureId?: string, provider: 'gemini' | 'openrouter' = 'gemini') => {
         if (ids.length === 0) {
             toast.error('Select at least one fixture.');
             return;
         }
         setRunning(true);
+        setRunProvider(provider);
         setRunErrors([]);
         if (!replaceFixtureId) setCards([]);
         try {
@@ -252,6 +254,7 @@ export default function GoalsPredictorPage() {
                     useAi,
                     sameLeagueOnly,
                     exactSequences,
+                    provider,
                 }),
             });
             const data = (await res.json()) as GoalsRunResult & { error?: string };
@@ -277,13 +280,13 @@ export default function GoalsPredictorPage() {
         setRunning(false);
     }, [date, useAi, sameLeagueOnly, exactSequences]);
 
-    const runSelected = useCallback(() => {
-        void runIds([...selected]);
+    const runSelected = useCallback((provider: 'gemini' | 'openrouter' = 'gemini') => {
+        void runIds([...selected], undefined, provider);
     }, [runIds, selected]);
 
     const runOne = useCallback((fixtureId: string) => {
-        void runIds([fixtureId], fixtureId);
-    }, [runIds]);
+        void runIds([fixtureId], fixtureId, runProvider);
+    }, [runIds, runProvider]);
 
     const saveDraft = useCallback(async (card: GoalPredictionCard) => {
         if (!card.prediction) return;
@@ -483,18 +486,13 @@ export default function GoalsPredictorPage() {
                         <input type="checkbox" checked={sameLeagueOnly} onChange={(event) => setSameLeagueOnly(event.target.checked)} className="h-4 w-4 rounded" />
                         Same league only
                     </label>
-                    <label className="inline-flex items-center gap-2" title="Two team-fixtures requests per match instead of one predictions request.">
-                        <input type="checkbox" checked={exactSequences} onChange={(event) => setExactSequences(event.target.checked)} className="h-4 w-4 rounded" />
-                        Fetch exact sequences (more requests)
-                    </label>
+                    <span className="inline-flex items-center gap-2 rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/20 dark:text-emerald-300">
+                        DB cache → Gemini/OpenRouter fallback only (no API-Football calls during run)
+                    </span>
                     <span className="ml-auto inline-flex items-center gap-2">
                         <span className="font-semibold text-zinc-900 dark:text-zinc-100">Selected {selected.size} / {MAX_MATCHES_PER_RUN}</span>
                         <span className="text-zinc-500 dark:text-zinc-400">·</span>
-                        <span>
-                            {exactSequences ? 'Exact' : 'Cheap'} estimate: {estimatedRequests} requests
-                            {exactSequences ? '' : ` (exact mode: up to ${selected.size * EXACT_REQUESTS_PER_MATCH_ESTIMATE})`}
-                            {' · '}{access?.remaining ?? '?'} requests left today
-                        </span>
+                        <span>Uses 24h cached team form; Gemini web search only when missing</span>
                     </span>
                 </div>
 
@@ -502,7 +500,7 @@ export default function GoalsPredictorPage() {
                     {loadingFixtures ? (
                         <div className="flex items-center gap-2 p-6 text-sm text-zinc-500"><Loader2 size={16} className="animate-spin" /> Loading stored fixtures…</div>
                     ) : visibleFixtures.length === 0 ? (
-                        <div className="p-6 text-sm text-zinc-500">No stored non-finished fixtures for this date. The page tries one fixture sync when the date is empty.</div>
+                        <div className="p-6 text-sm text-zinc-500">No stored non-finished fixtures for this date. Fixtures are loaded from the DB only (sync fixtures from the normal fixtures/sync flow).</div>
                     ) : (
                         <table className="w-full text-left text-sm">
                             <thead className="sticky top-0 bg-zinc-50 text-[11px] uppercase tracking-wide text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
@@ -564,12 +562,21 @@ export default function GoalsPredictorPage() {
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                     <button
                         type="button"
-                        onClick={runSelected}
+                        onClick={() => runSelected('gemini')}
                         disabled={running || selected.size === 0}
                         className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50"
                     >
-                        {running ? <Loader2 size={15} className="animate-spin" /> : <Wand2 size={15} />}
-                        Run {selected.size > 0 ? `(${selected.size})` : ''}
+                        {running && runProvider === 'gemini' ? <Loader2 size={15} className="animate-spin" /> : <Wand2 size={15} />}
+                        Run with Gemini {selected.size > 0 ? `(${selected.size})` : ''}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => runSelected('openrouter')}
+                        disabled={running || selected.size === 0}
+                        className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                        {running && runProvider === 'openrouter' ? <Loader2 size={15} className="animate-spin" /> : <Wand2 size={15} />}
+                        Run with OpenRouter (Free) {selected.size > 0 ? `(${selected.size})` : ''}
                     </button>
                     <button type="button" onClick={() => void loadFixtures(date)} disabled={loadingFixtures} className="inline-flex items-center gap-2 rounded-xl border border-zinc-200 px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800">
                         <CloudDownload size={15} /> Reload fixtures
@@ -616,11 +623,24 @@ export default function GoalsPredictorPage() {
                             </div>
                             {prediction && (
                                 <div className="flex flex-wrap items-center gap-2">
-                                    <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${card.sequenceSource === 'predictions' ? 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'}`}>
-                                        {card.sequenceSource === 'predictions' ? 'Estimated form (/predictions)' : 'Exact sequences'}
+                                    <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                        card.usedOpenRouterFallback || card.sequenceSource === 'openrouter'
+                                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                                            : (card.usedGeminiFallback || card.sequenceSource === 'gemini' || card.sequenceSource === 'mixed')
+                                                ? 'bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-300'
+                                                : 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'
+                                    }`}>
+                                        {card.usedOpenRouterFallback || card.sequenceSource === 'openrouter'
+                                            ? 'OpenRouter web fallback'
+                                            : (card.usedGeminiFallback || card.sequenceSource === 'gemini' || card.sequenceSource === 'mixed')
+                                                ? 'Gemini web fallback'
+                                                : 'DB cache'}
                                     </span>
                                     <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${CONFIDENCE_CLS[prediction.picks.correctScore.confidence] ?? ''}`}>
-                                        Model {prediction.model.home.found}/5 home · {prediction.model.away.found}/5 away
+                                        Primary: CS {prediction.picks.correctScore.selection} ({pct(prediction.picks.correctScore.probability)})
+                                    </span>
+                                    <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-semibold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                                        {prediction.model.home.found}/5 home · {prediction.model.away.found}/5 away
                                     </span>
                                     <button type="button" onClick={() => setExpanded((previous) => ({ ...previous, [fixtureId]: !isExpanded }))} className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800">
                                         {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
@@ -633,18 +653,23 @@ export default function GoalsPredictorPage() {
                             <div className="p-4 text-sm text-rose-600 dark:text-rose-400">{card.error}</div>
                         ) : prediction && isExpanded ? (
                             <div className="space-y-4 p-4">
-                                {card.sequenceSource === 'predictions' && (
-                                    <div className="flex items-start gap-2 rounded-xl bg-sky-50 p-3 text-xs text-sky-800 dark:bg-sky-950/20 dark:text-sky-300">
+                                {(card.usedGeminiFallback || card.usedOpenRouterFallback || card.sequenceSource === 'gemini' || card.sequenceSource === 'openrouter' || card.sequenceSource === 'mixed') && (
+                                    <div className={`flex items-start gap-2 rounded-xl p-3 text-xs ${
+                                        card.usedOpenRouterFallback || card.sequenceSource === 'openrouter'
+                                            ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/20 dark:text-emerald-300'
+                                            : 'bg-violet-50 text-violet-800 dark:bg-violet-950/20 dark:text-violet-300'
+                                    }`}>
                                         <AlertTriangle size={14} className="mt-0.5 shrink-0" />
                                         <span>
-                                            Sequences were estimated from the /predictions last_5 form and season goal averages (one request per match). Enable &quot;Fetch exact sequences&quot; for real opponent/score data.
+                                            {card.usedOpenRouterFallback || card.sequenceSource === 'openrouter' ? 'OpenRouter' : 'Gemini'} web-search fallback was used because cached form was missing or incomplete. Fetched team form was cached in DB for 24 hours.
+                                            {card.fallbackNote ? ` ${card.fallbackNote}` : ''}
                                         </span>
                                     </div>
                                 )}
                                 {card.missingFields && card.missingFields.length > 0 && (
                                     <div className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/20 dark:text-amber-300">
                                         <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-                                        <span>Missing from the prediction payload: {card.missingFields.join(', ')}.</span>
+                                        <span>Data warning: {card.missingFields.join(', ')}.</span>
                                     </div>
                                 )}
                                 {(prediction.model.home.found < 5 || prediction.model.away.found < 5) && (
@@ -723,16 +748,16 @@ export default function GoalsPredictorPage() {
                                 </div>
 
                                 <div className="grid gap-3 md:grid-cols-2">
-                                    <div className="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-800/50">
+                                    <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3 dark:border-blue-900/40 dark:bg-blue-950/20">
                                         <div className="flex items-center justify-between">
-                                            <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Correct score pick</span>
+                                            <span className="text-xs font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300">Primary pick · Correct score</span>
                                             <PickBadge pick={prediction.picks.correctScore} />
                                         </div>
                                         <p className="mt-1 text-base font-bold text-zinc-900 dark:text-zinc-100">{prediction.picks.correctScore.pick}</p>
                                     </div>
                                     <div className="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-800/50">
                                         <div className="flex items-center justify-between">
-                                            <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Over / under pick</span>
+                                            <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Secondary · Over / under</span>
                                             <PickBadge pick={prediction.picks.overUnder} />
                                         </div>
                                         <p className="mt-1 text-base font-bold text-zinc-900 dark:text-zinc-100">{prediction.picks.overUnder.pick}</p>
@@ -743,7 +768,7 @@ export default function GoalsPredictorPage() {
                                     <div className="flex items-center justify-between">
                                         <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">AI explanation</span>
                                         <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${prediction.ai?.used ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400'}`}>
-                                            {prediction.ai?.used ? 'AI used' : 'Deterministic fallback'}
+                                            {prediction.ai?.used ? (card.usedOpenRouterFallback ? 'OpenRouter web search' : card.usedGeminiFallback ? 'Gemini web search' : 'AI used') : 'Deterministic fallback'}
                                         </span>
                                     </div>
                                     {prediction.ai?.used ? (

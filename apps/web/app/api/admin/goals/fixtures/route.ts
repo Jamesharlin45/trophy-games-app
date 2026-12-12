@@ -6,7 +6,7 @@ import { loadGoalFixtures } from '@/lib/goals/run';
 export const dynamic = 'force-dynamic';
 
 // GET /api/admin/goals/fixtures?date=YYYY-MM-DD — stored, non-finished
-// fixtures for the date. Syncs once when the date holds no stored fixtures.
+// fixtures for the date (DB only; no API-Football fixture sync during prediction flows).
 export async function GET(request: Request) {
     const denied = await requireAdmin(request);
     if (denied) return denied;

@@ -1,61 +1,39 @@
 /**
  * Goals Predictor orchestration (web admin only).
  *
- * Ensures the stored fixtures exist for a date, loads each selected team's
- * last-five venue form, runs the deterministic model and optionally asks the AI
- * to explain/select among the model candidates. The returned cards are held in
- * the page until the admin saves a draft; nothing is written to `matches` here.
+ * Runs strictly on fixtures already stored in DB (no fixture-list API calls).
+ * For each selected match, reads 24h team_recent_results cache; if form is
+ * missing/incomplete, calls Gemini or OpenRouter (web search grounding) to
+ * fetch recent venue form and generate the explanation. Deterministic
+ * Poisson/Dixon-Coles model remains the source of score/OU picks.
  *
- * Two sequence sources:
- *  - cheap (default): one `/predictions?fixture=ID` request per match. The
- *    last_5 form string plus the season goal averages feed the Poisson model.
- *  - exact (opt-in): one fixtures request per team per match, capped at the
- *    same three matches and stopped immediately on any refusal.
+ * API-Football is intentionally NOT used during prediction runs.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { nowIso } from '@/lib/db/dates';
 import { getByDate } from '@/lib/db/matches';
 import type { DbMatch } from '@/lib/db/types';
-import { getRateLimitRemaining } from '@/lib/api-football';
-import { fetchFixturePrediction, type ApiFixturePrediction } from '@/lib/api-football-predictions';
-import { syncFixtures } from '@/lib/sync-fixtures';
-import {
-    EXACT_REQUESTS_PER_MATCH_ESTIMATE,
-    MAX_MATCHES_PER_RUN,
-    REQUESTS_PER_MATCH_ESTIMATE,
-} from './constants';
-import { explainGoalsPrediction } from './ai';
-import { buildGoalsModel, correctScorePickFor, overUnderPickFor } from './model';
-import { loadTeamRecentResults } from './recent-results';
-import { buildPredictionSequence, leagueAverageFromPrediction } from './prediction-source';
+import { MAX_MATCHES_PER_RUN, REQUESTED_RECENT_MATCHES, GEMINI_FORM_CACHE_TTL_MS } from './constants';
+import { buildGoalsModel } from './model';
+import { fetchGeminiGoalContext } from './gemini-form';
+import { fetchOpenRouterGoalContext } from './openrouter-form';
 import type {
     GoalAiExplanation,
     GoalFixture,
+    GoalPick,
     GoalPrediction,
     GoalPredictionCard,
+    GoalsModelOutput,
     GoalsRunResult,
-    GoalStoredPicks,
-    GoalVenue,
+    TeamRecentMatch,
     TeamRecentResults,
 } from './types';
 
 const FINISHED_STATUSES = new Set([
-    'FT',
-    'AET',
-    'PEN',
-    'FT_PEN',
-    'FINISHED',
-    'MATCH FINISHED',
-    'AFTER EXTRA TIME',
-    'AFTER PENALTIES',
-    'ABANDONED',
-    'CANCELLED',
-    'CANC',
-    'POSTPONED',
-    'PST',
-    'SUSPENDED',
-    'AWARDED',
+    'FT', 'AET', 'PEN', 'FT_PEN', 'FINISHED', 'MATCH FINISHED',
+    'AFTER EXTRA TIME', 'AFTER PENALTIES', 'ABANDONED', 'CANCELLED',
+    'CANC', 'POSTPONED', 'PST', 'SUSPENDED', 'AWARDED',
 ]);
 
 function isFinished(match: DbMatch): boolean {
@@ -64,7 +42,6 @@ function isFinished(match: DbMatch): boolean {
     return FINISHED_STATUSES.has(status) || status.startsWith('FT');
 }
 
-/** Parse the fixture id out of `af-<id>` / `fixture-<id>`. */
 export function fixtureIdOf(externalId: string): number {
     const match = /^(?:af|fixture)-(\d+)$/.exec(externalId.trim());
     return match ? Number(match[1]) : 0;
@@ -74,9 +51,7 @@ function numericId(value: number | undefined): number | null {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 }
 
-/** Map a stored match onto the admin fixture shape. */
-export function toGoalFixture(match: DbMatch, predictionById: Map<string, GoalPrediction>): GoalFixture {
-    const prediction = predictionById.get(match._id);
+export function toGoalFixture(match: DbMatch): GoalFixture {
     return {
         id: match._id,
         externalId: match.id,
@@ -104,36 +79,14 @@ export interface EnsureFixturesResult {
     errors: string[];
 }
 
-/**
- * The admin may open the page before the fixture sync has run. Load the
- * stored fixtures for the date and, when none are stored yet, call the
- * existing `syncFixtures` once.
- */
-export async function ensureFixturesLoaded(
-    db: SupabaseClient,
-    date: string,
-): Promise<EnsureFixturesResult> {
+/** DB-only fixture load. Prediction runs must never trigger API-Football fixture syncs. */
+export async function ensureFixturesLoaded(db: SupabaseClient, date: string): Promise<EnsureFixturesResult> {
     const existing = await getByDate(db, date);
-    if (existing.length > 0) return { loaded: true, synced: false, errors: [] };
-    try {
-        const summary = await syncFixtures(db, date);
-        const after = await getByDate(db, date);
-        return { loaded: after.length > 0, synced: true, errors: summary.errors };
-    } catch (error) {
-        return {
-            loaded: false,
-            synced: true,
-            errors: [error instanceof Error ? error.message : 'Fixture sync failed'],
-        };
-    }
+    return { loaded: existing.length > 0, synced: false, errors: [] };
 }
 
-/** List the stored, not-yet-finished fixtures for a date. */
-export async function loadGoalFixtures(
-    db: SupabaseClient,
-    date: string,
-): Promise<GoalFixture[]> {
-    await ensureFixturesLoaded(db, date);
+/** List stored, not-yet-finished fixtures for a date (DB only). */
+export async function loadGoalFixtures(db: SupabaseClient, date: string): Promise<GoalFixture[]> {
     const matches = await getByDate(db, date);
     return matches
         .filter((match) => !isFinished(match))
@@ -143,7 +96,7 @@ export async function loadGoalFixtures(
             if (Number.isFinite(left) && Number.isFinite(right)) return left - right;
             return a.timestamp.localeCompare(b.timestamp);
         })
-        .map((match) => toGoalFixture(match, new Map()));
+        .map((match) => toGoalFixture(match));
 }
 
 export interface RunGoalsInput {
@@ -153,212 +106,187 @@ export interface RunGoalsInput {
     useAi?: boolean;
     /** Restrict each team's sequence to the fixture's competition. */
     sameLeagueOnly?: boolean;
-    /** Opt into the exact team-fixtures source (two requests per match). */
+    /** Legacy flag (ignored): prediction runs do not call API-Football. */
     exactSequences?: boolean;
+    /** Web-search AI provider for missing form + explanation. Defaults to gemini. */
+    provider?: 'gemini' | 'openrouter';
 }
 
 export interface RunGoalsDeps {
-    loadRecentResults?: typeof loadTeamRecentResults;
-    fetchPrediction?: typeof fetchFixturePrediction;
-    explain?: typeof explainGoalsPrediction;
+    fetchGeminiContext?: typeof fetchGeminiGoalContext;
+    fetchOpenRouterContext?: typeof fetchOpenRouterGoalContext;
     now?: () => string;
 }
 
-function aiDisabled(): GoalAiExplanation {
+function aiDisabled(reason?: string): GoalAiExplanation {
+    return { used: false, fallback: true, ...(reason ? { error: reason } : {}), reasoning: [], risk: 'medium' };
+}
+
+function scopeFor(leagueId: number | null | undefined): string {
+    return leagueId ? `league:${leagueId}` : 'all';
+}
+
+function syntheticTeam(venue: 'home' | 'away', teamId: number, teamName: string, _league: string, leagueId: number | null, scope: string): TeamRecentResults {
     return {
-        used: false,
-        fallback: true,
-        error: 'AI explanation is turned off; deterministic picks were used.',
-        reasoning: [],
-        risk: 'medium',
-    };
-}
-
-interface PredictionSource {
-    home: TeamRecentResults;
-    away: TeamRecentResults;
-    leagueAverageGoals: number | undefined;
-    errors: string[];
-    missingFields: string[];
-    budgetStopped: string | null;
-    refused: boolean;
-}
-
-function sequenceResult(
-    venue: GoalVenue,
-    teamId: number,
-    teamName: string,
-    scope: string,
-    matches: TeamRecentResults['matches'],
-    missingFields: string[],
-): TeamRecentResults {
-    const found = matches.length;
-    return {
-        teamId,
-        venue,
-        scope,
-        matches,
-        complete: found >= 5,
-        found,
-        requested: 5,
-        source: 'predictions',
-        apiRequests: 0,
-        ...(missingFields.length > 0 ? { missingFields } : {}),
-        ...(found === 0
-            ? { error: `${teamName}: the predictions response had no last_5 form.` }
-            : {}),
-    };
-}
-
-async function loadPredictionSource(
-    fixture: GoalFixture,
-    input: RunGoalsInput,
-    fetchPrediction: typeof fetchFixturePrediction,
-    apiRequestsUsed: number,
-): Promise<PredictionSource & { apiRequestsUsed: number }> {
-    const errors: string[] = [];
-    const missingFields: string[] = [];
-    const scope = input.sameLeagueOnly && fixture.leagueId ? `league:${fixture.leagueId}` : 'all';
-    const referenceDate = fixture.kickoff || input.date;
-    const empty = (teamId: number, venue: GoalVenue, teamName: string): TeamRecentResults => ({
-        teamId,
-        venue,
-        scope,
+        teamId, venue, scope,
         matches: [],
         complete: false,
         found: 0,
-        requested: 5,
+        requested: REQUESTED_RECENT_MATCHES,
         source: 'none',
-        apiRequests: 0,
-        error: `${teamName}: no prediction sequence was available.`,
-    });
-
-    let prediction: ApiFixturePrediction | undefined;
-    let budgetStopped: string | null = null;
-    let refused = false;
-    let used = apiRequestsUsed;
-
-    if (fixture.fixtureId <= 0) {
-        const message = `Missing API fixture id for ${fixture.homeTeam} vs ${fixture.awayTeam}.`;
-        errors.push(message);
-        return {
-            home: empty(fixture.homeTeamId ?? 0, 'home', fixture.homeTeam),
-            away: empty(fixture.awayTeamId ?? 0, 'away', fixture.awayTeam),
-            leagueAverageGoals: undefined,
-            errors: [message],
-            missingFields,
-            budgetStopped,
-            refused: false,
-            apiRequestsUsed: used,
-        };
-    }
-
-    used += 1;
-    const result = await fetchPrediction(fixture.fixtureId, 'goals');
-    if (!result.ok || !result.prediction) {
-        const message = `${fixture.homeTeam} vs ${fixture.awayTeam}: ${result.error ?? 'no prediction returned'}`;
-        errors.push(message);
-        if (result.budgetStopped) budgetStopped = message;
-        refused = result.budgetStopped === true;
-        return {
-            home: empty(fixture.homeTeamId ?? 0, 'home', fixture.homeTeam),
-            away: empty(fixture.awayTeamId ?? 0, 'away', fixture.awayTeam),
-            leagueAverageGoals: undefined,
-            errors,
-            missingFields,
-            budgetStopped,
-            refused,
-            apiRequestsUsed: used,
-        };
-    }
-
-    prediction = result.prediction;
-    const homeSequence = buildPredictionSequence({
-        teamId: fixture.homeTeamId ?? 0,
-        venue: 'home',
-        referenceDate,
-        ...(prediction.form?.home ? { form: prediction.form.home } : {}),
-        ...(prediction.leagueGoals?.home?.for !== undefined
-            ? { goalsForAverage: prediction.leagueGoals.home.for }
-            : {}),
-        ...(prediction.leagueGoals?.home?.against !== undefined
-            ? { goalsAgainstAverage: prediction.leagueGoals.home.against }
-            : {}),
-        leagueId: fixture.leagueId,
-        league: fixture.league,
-        opponent: fixture.awayTeam,
-    });
-    const awaySequence = buildPredictionSequence({
-        teamId: fixture.awayTeamId ?? 0,
-        venue: 'away',
-        referenceDate,
-        ...(prediction.form?.away ? { form: prediction.form.away } : {}),
-        ...(prediction.leagueGoals?.away?.for !== undefined
-            ? { goalsForAverage: prediction.leagueGoals.away.for }
-            : {}),
-        ...(prediction.leagueGoals?.away?.against !== undefined
-            ? { goalsAgainstAverage: prediction.leagueGoals.away.against }
-            : {}),
-        leagueId: fixture.leagueId,
-        league: fixture.league,
-        opponent: fixture.homeTeam,
-    });
-
-    missingFields.push(
-        ...homeSequence.missingFields.map((field) => `${fixture.homeTeam}: ${field}`),
-        ...awaySequence.missingFields.map((field) => `${fixture.awayTeam}: ${field}`),
-    );
-    if (missingFields.length > 0) {
-        errors.push(
-            `${fixture.homeTeam} vs ${fixture.awayTeam}: predictions response missing ${missingFields.join(', ')}. Enable "Fetch exact sequences" for real team fixtures.`,
-        );
-    }
-
-    return {
-        home: sequenceResult(
-            'home',
-            fixture.homeTeamId ?? 0,
-            fixture.homeTeam,
-            scope,
-            homeSequence.matches,
-            homeSequence.missingFields,
-        ),
-        away: sequenceResult(
-            'away',
-            fixture.awayTeamId ?? 0,
-            fixture.awayTeam,
-            scope,
-            awaySequence.matches,
-            awaySequence.missingFields,
-        ),
-        leagueAverageGoals: leagueAverageFromPrediction(prediction),
-        errors,
-        missingFields,
-        budgetStopped,
-        refused,
-        apiRequestsUsed: used,
+        error: `No cached recent ${venue} form for ${teamName}${leagueId ? ` (league ${leagueId})` : ''}.`,
     };
 }
 
-/** Run the model for the selected fixtures and return the result cards. */
+function isCacheComplete(result: TeamRecentResults | null): result is TeamRecentResults {
+    if (!result) return false;
+    return result.complete || result.matches.length >= REQUESTED_RECENT_MATCHES;
+}
+
+function parseCachedMatches(value: unknown): TeamRecentMatch[] {
+    if (!Array.isArray(value)) return [];
+    return value.filter((m): m is TeamRecentMatch => {
+        if (!m || typeof m !== 'object') return false;
+        const r = m as Record<string, unknown>;
+        return typeof r.date === 'string'
+            && typeof r.goalsFor === 'number'
+            && typeof r.goalsAgainst === 'number'
+            && typeof r.score === 'string'
+            && (r.venue === 'home' || r.venue === 'away');
+    }).slice(-REQUESTED_RECENT_MATCHES);
+}
+
+async function readTeamFormCache(
+    db: SupabaseClient, teamId: number, venue: 'home' | 'away', scope: string, nowValue: string,
+): Promise<TeamRecentResults | null> {
+    try {
+        const { data, error } = await db
+            .from('team_recent_results')
+            .select('*')
+            .eq('team_id', teamId)
+            .eq('venue', venue)
+            .eq('scope', scope)
+            .gt('expires_at', nowValue)
+            .order('fetched_at', { ascending: false })
+            .limit(1);
+        if (error || !data || data.length === 0) return null;
+        const row = data[0] as { fixtures: unknown; complete: boolean | null; source?: string | null };
+        const matches = parseCachedMatches(row.fixtures);
+        const sourceRaw = typeof row.source === 'string' ? row.source : '';
+        const source: TeamRecentResults['source'] = sourceRaw === 'gemini' ? 'gemini'
+            : sourceRaw === 'openrouter' ? 'openrouter'
+            : sourceRaw === 'api' ? 'api'
+            : sourceRaw === 'predictions' ? 'predictions'
+            : matches.length > 0 ? 'cache' : 'none';
+        return {
+            teamId, venue, scope, matches,
+            complete: row.complete === true || matches.length >= REQUESTED_RECENT_MATCHES,
+            found: matches.length,
+            requested: REQUESTED_RECENT_MATCHES,
+            source,
+            apiRequests: 0,
+        };
+    } catch {
+        return null;
+    }
+}
+
+async function writeTeamFormCache(
+    db: SupabaseClient,
+    input: { teamId: number; venue: 'home' | 'away'; scope: string; matches: TeamRecentMatch[]; complete: boolean; now: string; source: 'gemini' | 'openrouter' | 'api' | 'predictions'; meta?: Record<string, unknown> },
+): Promise<void> {
+    const fetchedAt = input.now;
+    const expiresAt = new Date(Date.parse(fetchedAt) + GEMINI_FORM_CACHE_TTL_MS).toISOString();
+    try {
+        const { data } = await db
+            .from('team_recent_results')
+            .select('id')
+            .eq('team_id', input.teamId)
+            .eq('venue', input.venue)
+            .eq('scope', input.scope)
+            .limit(1);
+        const existingId = data && data.length > 0 ? (data[0] as { id: string }).id : null;
+        const values: Record<string, unknown> = {
+            team_id: input.teamId,
+            venue: input.venue,
+            scope: input.scope,
+            fixtures: input.matches,
+            complete: input.complete,
+            fetched_at: fetchedAt,
+            expires_at: expiresAt,
+            source: input.source,
+            ...(input.meta ? { meta: input.meta } : {}),
+        };
+        if (existingId) await db.from('team_recent_results').update(values).eq('id', existingId);
+        else await db.from('team_recent_results').insert(values);
+    } catch {
+        // Cache failure must not fail the run.
+    }
+}
+
+function buildSequenceResult(teamId: number, venue: 'home' | 'away', scope: string, matches: TeamRecentMatch[], source: TeamRecentResults['source']): TeamRecentResults {
+    return {
+        teamId, venue, scope,
+        matches: matches.slice(-REQUESTED_RECENT_MATCHES),
+        complete: matches.length >= REQUESTED_RECENT_MATCHES,
+        found: Math.min(matches.length, REQUESTED_RECENT_MATCHES),
+        requested: REQUESTED_RECENT_MATCHES,
+        source,
+        apiRequests: 0,
+    };
+}
+
+function normalizeExplanationToModel(explanation: GoalAiExplanation, model: GoalsModelOutput, correctScore: GoalPick, overUnder: GoalPick): GoalAiExplanation {
+    const allowedScores = new Set(model.topScores.map((s) => s.score));
+    const allowedLines = new Set(model.overUnder.map((e) => e.line));
+    const bestCorrectScore = explanation.bestCorrectScore && allowedScores.has(explanation.bestCorrectScore)
+        ? explanation.bestCorrectScore
+        : correctScore.selection;
+    const bestOverUnder = explanation.bestOverUnder
+        && allowedLines.has(explanation.bestOverUnder.line)
+        && (explanation.bestOverUnder.selection === 'over' || explanation.bestOverUnder.selection === 'under')
+        ? explanation.bestOverUnder
+        : (overUnder.line !== null && (overUnder.selection === 'over' || overUnder.selection === 'under')
+            ? { line: overUnder.line, selection: overUnder.selection as 'over' | 'under' }
+            : undefined);
+    const reasoning = (explanation.reasoning ?? []).filter((r) => typeof r === 'string' && r.trim()).slice(0, 4);
+    if (reasoning.length === 0) {
+        reasoning.push(`Primary pick: correct score ${bestCorrectScore} (${Math.round(correctScore.probability * 100)}% model probability).`);
+        reasoning.push(`Secondary market: ${overUnder.pick}.`);
+        reasoning.push('Model uses recent venue form and Poisson/Dixon-Coles probabilities.');
+    } else {
+        const first = reasoning[0].toLowerCase();
+        if (!first.includes('correct score') && !first.includes(bestCorrectScore.toLowerCase())) {
+            reasoning.unshift(`Primary pick: correct score ${bestCorrectScore} (${Math.round(correctScore.probability * 100)}% model probability).`);
+        }
+    }
+    return {
+        ...explanation,
+        used: explanation.used === true && !explanation.fallback,
+        fallback: explanation.fallback === true || explanation.used !== true,
+        bestCorrectScore,
+        ...(bestOverUnder ? { bestOverUnder } : {}),
+        reasoning: reasoning.slice(0, 4),
+        risk: explanation.risk ?? 'medium',
+    };
+}
+
 export async function runGoalsPredictions(
     db: SupabaseClient,
     input: RunGoalsInput,
     deps: RunGoalsDeps = {},
 ): Promise<GoalsRunResult> {
     const now = deps.now ?? nowIso;
-    const loadRecent = deps.loadRecentResults ?? loadTeamRecentResults;
-    const fetchPrediction = deps.fetchPrediction ?? fetchFixturePrediction;
-    const explain = deps.explain ?? explainGoalsPrediction;
+    const provider = input.provider === 'openrouter' ? 'openrouter' : 'gemini';
+    const fetchContext = provider === 'openrouter'
+        ? (deps.fetchOpenRouterContext ?? fetchOpenRouterGoalContext)
+        : (deps.fetchGeminiContext ?? fetchGeminiGoalContext);
     const useAi = input.useAi !== false;
-    const exactSequences = input.exactSequences === true;
+    const nowValue = now();
 
     const fixtures = await loadGoalFixtures(db, input.date);
     const byId = new Map<string, GoalFixture>();
-    for (const fixture of fixtures) {
-        byId.set(fixture.id, fixture);
-        byId.set(fixture.externalId, fixture);
-    }
+    for (const fixture of fixtures) { byId.set(fixture.id, fixture); byId.set(fixture.externalId, fixture); }
 
     const selected: GoalFixture[] = [];
     const seen = new Set<string>();
@@ -371,186 +299,138 @@ export async function runGoalsPredictions(
     }
 
     const errors: string[] = [];
-    if (input.matchIds.length > MAX_MATCHES_PER_RUN) {
-        errors.push(`Only the first ${MAX_MATCHES_PER_RUN} selected matches were processed.`);
-    }
+    if (input.matchIds.length > MAX_MATCHES_PER_RUN) errors.push(`Only the first ${MAX_MATCHES_PER_RUN} selected matches were processed.`);
 
     const cards: GoalPredictionCard[] = [];
-    let apiRequestsUsed = 0;
-    let budgetStopped: string | null = null;
 
     for (const fixture of selected) {
-        if (fixture.homeTeamId === null || fixture.awayTeamId === null) {
+        const scope = scopeFor(input.sameLeagueOnly ? fixture.leagueId : null);
+        const homeTeamId = fixture.homeTeamId ?? 0;
+        const awayTeamId = fixture.awayTeamId ?? 0;
+        const missingFields: string[] = [];
+        const notes: string[] = [];
+        let usedFallback = false;
+        let fallbackProvider: 'gemini' | 'openrouter' | undefined;
+
+        if (homeTeamId <= 0 || awayTeamId <= 0) {
             const message = `Missing API team ids for ${fixture.homeTeam} vs ${fixture.awayTeam}.`;
             errors.push(message);
-            cards.push({ fixture, prediction: null, error: message, sequenceSource: exactSequences ? 'exact' : 'predictions' });
+            cards.push({ fixture, prediction: null, error: message, sequenceSource: 'none', missingFields: ['team_ids'] });
             continue;
         }
 
-        let homeResults: TeamRecentResults;
-        let awayResults: TeamRecentResults;
-        let leagueAverageGoals: number | undefined;
-        let missingFields: string[] = [];
+        let home = await readTeamFormCache(db, homeTeamId, 'home', scope, nowValue) ?? syntheticTeam('home', homeTeamId, fixture.homeTeam, fixture.league, fixture.leagueId, scope);
+        let away = await readTeamFormCache(db, awayTeamId, 'away', scope, nowValue) ?? syntheticTeam('away', awayTeamId, fixture.awayTeam, fixture.league, fixture.leagueId, scope);
 
-        if (exactSequences) {
-            const referenceDate = fixture.kickoff || input.date;
-            const leagueId = input.sameLeagueOnly ? fixture.leagueId : null;
-            homeResults = await loadRecent(db, {
-                teamId: fixture.homeTeamId,
-                venue: 'home',
-                referenceDate,
-                leagueId,
+        const needHome = !isCacheComplete(home) && !((home.source === 'gemini' || home.source === 'openrouter') && home.matches.length > 0);
+        const needAway = !isCacheComplete(away) && !((away.source === 'gemini' || away.source === 'openrouter') && away.matches.length > 0);
+
+        let aiExplanation: GoalAiExplanation | undefined;
+        let sequenceSource: GoalPredictionCard['sequenceSource'] = 'cache';
+
+        const provisionalModel = buildGoalsModel({ homeTeamId, awayTeamId, homeMatches: home.matches, awayMatches: away.matches });
+        const provisionalPicks = { correctScore: provisionalModel.picks.correctScore, overUnder: provisionalModel.picks.overUnder };
+
+        if (needHome || needAway) {
+            usedFallback = true;
+            fallbackProvider = provider;
+            const aiResult = await fetchContext({
+                home: { teamId: homeTeamId, teamName: fixture.homeTeam, venue: 'home', league: fixture.league, leagueId: fixture.leagueId, opponentName: fixture.awayTeam, referenceDate: fixture.kickoff || nowValue, scope },
+                away: { teamId: awayTeamId, teamName: fixture.awayTeam, venue: 'away', league: fixture.league, leagueId: fixture.leagueId, opponentName: fixture.homeTeam, referenceDate: fixture.kickoff || nowValue, scope },
+                needHomeForm: needHome,
+                needAwayForm: needAway,
+                model: provisionalModel,
+                correctScorePick: provisionalPicks.correctScore,
+                overUnderPick: provisionalPicks.overUnder,
             });
-            apiRequestsUsed += homeResults.apiRequests;
-            if (homeResults.refused === true) {
-                const message = homeResults.budgetStopped
-                    ?? homeResults.planFallback
-                    ?? homeResults.error
-                    ?? 'API-Football refused the request; the run stopped.';
-                if (homeResults.budgetStopped) budgetStopped = homeResults.budgetStopped;
-                errors.push(message);
-                cards.push({
-                    fixture,
-                    prediction: null,
-                    error: message,
-                    sequenceSource: 'exact',
-                });
-                break;
+
+            if (aiResult.ok) {
+                if (needHome && aiResult.homeMatches && aiResult.homeMatches.length > 0) {
+                    const matches = aiResult.homeMatches;
+                    await writeTeamFormCache(db, { teamId: homeTeamId, venue: 'home', scope, matches, complete: matches.length >= REQUESTED_RECENT_MATCHES, now: nowValue, source: provider, meta: { model: aiResult.model ?? null } });
+                    home = buildSequenceResult(homeTeamId, 'home', scope, matches, provider);
+                }
+                if (needAway && aiResult.awayMatches && aiResult.awayMatches.length > 0) {
+                    const matches = aiResult.awayMatches;
+                    await writeTeamFormCache(db, { teamId: awayTeamId, venue: 'away', scope, matches, complete: matches.length >= REQUESTED_RECENT_MATCHES, now: nowValue, source: provider, meta: { model: aiResult.model ?? null } });
+                    away = buildSequenceResult(awayTeamId, 'away', scope, matches, provider);
+                }
+                aiExplanation = aiResult.explanation;
+                if (needHome && (!aiResult.homeMatches || aiResult.homeMatches.length < REQUESTED_RECENT_MATCHES)) missingFields.push(`${fixture.homeTeam}: only ${aiResult.homeMatches?.length ?? 0}/5 home matches found via ${provider} web search`);
+                if (needAway && (!aiResult.awayMatches || aiResult.awayMatches.length < REQUESTED_RECENT_MATCHES)) missingFields.push(`${fixture.awayTeam}: only ${aiResult.awayMatches?.length ?? 0}/5 away matches found via ${provider} web search`);
+            } else {
+                const reason = aiResult.error || `${provider} fallback failed`;
+                errors.push(`${fixture.homeTeam} vs ${fixture.awayTeam}: ${reason}`);
+                if (needHome) missingFields.push(`${fixture.homeTeam}: missing cached home form and ${provider} fallback failed`);
+                if (needAway) missingFields.push(`${fixture.awayTeam}: missing cached away form and ${provider} fallback failed`);
+                aiExplanation = { used: false, fallback: true, error: reason, reasoning: [], risk: 'medium' };
             }
-            awayResults = await loadRecent(db, {
-                teamId: fixture.awayTeamId,
-                venue: 'away',
-                referenceDate,
-                leagueId,
-            });
-            apiRequestsUsed += awayResults.apiRequests;
+        }
+
+        const sources = new Set([home.source, away.source]);
+        const hasGemini = sources.has('gemini');
+        const hasOpenRouter = sources.has('openrouter');
+        if (hasGemini && !hasOpenRouter && sources.size === 1) sequenceSource = 'gemini';
+        else if (hasOpenRouter && !hasGemini && sources.size === 1) sequenceSource = 'openrouter';
+        else if (hasGemini || hasOpenRouter) sequenceSource = 'mixed';
+        else if (sources.has('cache') || sources.has('api') || sources.has('predictions')) sequenceSource = 'cache';
+        else sequenceSource = 'none';
+
+        if (home.found < REQUESTED_RECENT_MATCHES) missingFields.push(`${fixture.homeTeam}: ${home.found}/5 home matches`);
+        if (away.found < REQUESTED_RECENT_MATCHES) missingFields.push(`${fixture.awayTeam}: ${away.found}/5 away matches`);
+        const uniqMissing = Array.from(new Set(missingFields));
+
+        const model = buildGoalsModel({ homeTeamId, awayTeamId, homeMatches: home.matches, awayMatches: away.matches });
+        const correctScore = model.picks.correctScore;
+        const overUnder = model.picks.overUnder;
+
+        let ai: GoalAiExplanation | null = null;
+        if (useAi) {
+            ai = aiExplanation ? normalizeExplanationToModel(aiExplanation, model, correctScore, overUnder) : aiDisabled('No AI fallback was needed; deterministic picks shown.');
         } else {
-            const source = await loadPredictionSource(fixture, input, fetchPrediction, apiRequestsUsed);
-            apiRequestsUsed = source.apiRequestsUsed;
-            homeResults = source.home;
-            awayResults = source.away;
-            leagueAverageGoals = source.leagueAverageGoals;
-            missingFields = source.missingFields;
-            errors.push(...source.errors);
-            if (source.budgetStopped) budgetStopped = source.budgetStopped;
-            if (source.refused) {
-                cards.push({
-                    fixture,
-                    prediction: null,
-                    error: source.budgetStopped ?? 'API-Football refused the request.',
-                    sequenceSource: 'predictions',
-                });
-                break;
-            }
+            ai = aiDisabled('AI explanation disabled for this run.');
         }
 
-        for (const [label, result] of [
-            [`${fixture.homeTeam} home`, homeResults] as const,
-            [`${fixture.awayTeam} away`, awayResults] as const,
-        ]) {
-            if (result.budgetStopped) budgetStopped = result.budgetStopped;
-            if (result.error) errors.push(`${label}: ${result.error}`);
-            if (result.planFallback) errors.push(`${label}: ${result.planFallback}`);
-            if (!result.complete) {
-                errors.push(`${label}: ${result.found} of ${result.requested} matches found.`);
-            }
+        if (usedFallback) {
+            const label = fallbackProvider === 'openrouter' ? 'OpenRouter' : 'Gemini';
+            notes.push(`${label} web-search fallback was used for missing/incomplete team form. Fetched form was cached for 24 hours.`);
         }
+        if (uniqMissing.length > 0) notes.push(`Missing/incomplete data: ${uniqMissing.join('; ')}`);
 
-        const refused = homeResults.refused === true || awayResults.refused === true;
-        if (refused) {
-            const message = budgetStopped
-                ?? homeResults.planFallback
-                ?? awayResults.planFallback
-                ?? homeResults.error
-                ?? awayResults.error
-                ?? 'API-Football refused the request; the run stopped.';
-            errors.push(message);
-            cards.push({
-                fixture,
-                prediction: null,
-                error: message,
-                sequenceSource: exactSequences ? 'exact' : 'predictions',
-                ...(missingFields.length > 0 ? { missingFields } : {}),
-            });
-            break;
-        }
-
-        if (homeResults.found === 0 && awayResults.found === 0) {
-            const message = `No recent results found for ${fixture.homeTeam} vs ${fixture.awayTeam}.`;
-            errors.push(message);
-            cards.push({
-                fixture,
-                prediction: null,
-                error: message,
-                sequenceSource: exactSequences ? 'exact' : 'predictions',
-                ...(missingFields.length > 0 ? { missingFields } : {}),
-            });
-            continue;
-        }
-
-        const model = buildGoalsModel({
-            homeTeamId: fixture.homeTeamId,
-            awayTeamId: fixture.awayTeamId,
-            homeMatches: homeResults.matches,
-            awayMatches: awayResults.matches,
-            ...(leagueAverageGoals !== undefined ? { leagueAverageGoals } : {}),
-        });
-
-        const ai = useAi
-            ? await explain({
-                homeTeam: fixture.homeTeam,
-                awayTeam: fixture.awayTeam,
-                league: fixture.league,
-                model,
-                homeLast5: homeResults.matches,
-                awayLast5: awayResults.matches,
-            })
-            : aiDisabled();
-
-        const aiCorrectScore = ai.used && ai.bestCorrectScore
-            ? correctScorePickFor(model, ai.bestCorrectScore)
-            : null;
-        const aiOverUnder = ai.used && ai.bestOverUnder
-            ? overUnderPickFor(model, ai.bestOverUnder.line, ai.bestOverUnder.selection)
-            : null;
-        const picks: GoalStoredPicks = {
-            headline: 'correct_score',
-            correctScore: aiCorrectScore ?? model.picks.correctScore,
-            overUnder: aiOverUnder ?? model.picks.overUnder,
-        };
-
-        const createdAt = now();
         const prediction: GoalPrediction = {
             id: '',
             matchId: fixture.id,
             externalId: fixture.externalId,
-            homeLast5: homeResults.matches,
-            awayLast5: awayResults.matches,
+            homeLast5: model.home.sequence,
+            awayLast5: model.away.sequence,
             model,
-            picks,
+            picks: { headline: 'correct_score', correctScore, overUnder },
             ai,
             status: 'draft',
             tier: null,
-            createdAt,
+            createdAt: nowValue,
             publishedAt: null,
         };
+
         cards.push({
             fixture,
             prediction,
-            sequenceSource: exactSequences ? 'exact' : 'predictions',
-            ...(missingFields.length > 0 ? { missingFields } : {}),
+            sequenceSource,
+            missingFields: uniqMissing.length > 0 ? uniqMissing : undefined,
+            usedGeminiFallback: usedFallback && fallbackProvider === 'gemini',
+            usedOpenRouterFallback: usedFallback && fallbackProvider === 'openrouter',
+            fallbackProvider,
+            fallbackNote: notes.length > 0 ? notes.join(' ') : undefined,
         });
     }
 
-    return {
-        cards,
-        apiRequestsUsed,
-        requestEstimate: selected.length * (exactSequences
-            ? EXACT_REQUESTS_PER_MATCH_ESTIMATE
-            : REQUESTS_PER_MATCH_ESTIMATE),
-        sequenceSource: exactSequences ? 'exact' : 'predictions',
-        remaining: getRateLimitRemaining(),
-        budgetStopped,
-        errors,
-    };
+    const hasGemini = cards.some((c) => c.sequenceSource === 'gemini' || c.usedGeminiFallback);
+    const hasOpenRouter = cards.some((c) => c.sequenceSource === 'openrouter' || c.usedOpenRouterFallback);
+    const hasCache = cards.some((c) => c.sequenceSource === 'cache');
+    let overall: GoalsRunResult['sequenceSource'] = 'cache';
+    if ((hasGemini || hasOpenRouter) && (hasCache || (hasGemini && hasOpenRouter))) overall = 'mixed';
+    else if (hasGemini) overall = 'gemini';
+    else if (hasOpenRouter) overall = 'openrouter';
+
+    return { cards, apiRequestsUsed: 0, requestEstimate: 0, sequenceSource: overall, remaining: null, budgetStopped: null, errors };
 }
