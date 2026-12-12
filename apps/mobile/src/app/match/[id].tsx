@@ -86,7 +86,7 @@ import {
     shareUrlFor,
     toFiniteNumber,
     xgOf,
-    isMaskedPrediction,
+    isMatchLockedForViewer,
 } from '../../utils/matchData';
 import type { NormalizedAiPrediction, NormalizedOdds13 } from '../../utils/matchData';
 
@@ -218,11 +218,9 @@ function MatchDetailScreenInner() {
     const isLive = match ? isLiveMatch(match.status) : false;
     const isFinished = isFinishedMatch(match);
     const normalizedMatchTier = normalizeTier(match?.matchType);
-    // Lock is decided by the membership provider after status is known. A
-    // server-masked payload (aiPrediction null or { locked: true }) also shows
-    // the lock for non-members instead of an empty or crashing prediction.
-    const predictionMasked = isMaskedPrediction(match?.aiPrediction);
-    const tierLocked = access.isLockedFor(match?.matchType) || (!isFinished && predictionMasked);
+    // Settled history is open to everyone. Unsettled premium stays locked and
+    // must still respect the server's {locked:true} mask.
+    const tierLocked = match ? isMatchLockedForViewer(match, access) : false;
     const odds1x2: Odds13 = normalizedOdds(match?.detailedOdds?.ft?.['1x2']);
     const hasDetailedOdds = Boolean(odds1x2.home || odds1x2.draw || odds1x2.away);
     const kickoff = parseTimestamp(match?.timestamp);
@@ -422,7 +420,7 @@ function MatchDetailScreenInner() {
                         reasoningLines={reasoningList}
                         sourceList={sourceList}
                         lockTier={normalizedMatchTier === 'vip' ? 'vip' : 'paid'}
-                        isLocked={!isFinished && tierLocked}
+                        isLocked={tierLocked}
                         onUnlock={() => {
                             const plan = normalizedMatchTier === 'vip'
                                 ? SUBSCRIPTION_PRODUCTS.VIP_MONTHLY.productId

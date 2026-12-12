@@ -26,13 +26,13 @@ import { api } from '../../api/client';
 import type { HistoryResponse } from '../../api/client';
 import { useApiQuery, useScreenQuery } from '../../hooks/useLiveQuery';
 import { safeString } from '../../utils/safeData';
-import { isMaskedPrediction, pickTextFrom, scoreText } from '../../utils/matchData';
+import { isMatchLockedForViewer, pickTextFrom, scoreText } from '../../utils/matchData';
 import { joinTelegram } from '../../lib/telegram';
 import { withErrorBoundary } from '../../components/ScreenErrorBoundary';
 import { ScreenErrorState } from '../../components/ScreenErrorState';
 import { useNoConnectionDialog } from '../../hooks/useNoConnectionDialog';
 import { useMembershipAccess } from '../../hooks/useMembershipAccess';
-import { isTierLocked } from '../../components/TierBadge';
+
 
 const toTitleCase = (str: string) =>
     str.replace(/\w\S*/g, (w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
@@ -281,7 +281,7 @@ function FreeTipsScreen() {
                     <Card padded={false} style={styles.recentCard}>
                         {recentResults.map((match, index) => {
                             const kind = resultKindOf(match.result);
-                            const locked = isTierLocked(match.matchType, access) || isMaskedPrediction(match.aiPrediction);
+                            const locked = isMatchLockedForViewer(match, access);
                             const pick = locked
                                 ? i18n.t('matchCard.lockedPreview')
                                 : pickTextFrom(match.aiPrediction) ?? '—';

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getDeviceTierAccess, type TokenType } from '@/lib/db/tokens';
+import { isSettledMatch, isVoidOutcome } from '@/lib/db/matches';
 import { isUuid } from '@/lib/device-id';
 import type { DbMatch } from '@/lib/db/types';
 
@@ -87,12 +88,16 @@ const FINISHED_STATUSES = new Set(['FT', 'AET', 'PEN', 'FT_PEN', 'FT_ET', 'finis
 function isFinishedMatchLike(match: DbMatch): boolean {
     const status = typeof match.status === 'string' ? match.status : '';
     if (FINISHED_STATUSES.has(status)) return true;
+    if (isVoidOutcome(match)) return true;
     const result = (match as Record<string, unknown>).result;
-    return result === 'win' || result === 'lose' || result === 'draw';
+    return result === 'win' || result === 'lose' || result === 'draw' || result === 'void';
 }
 
 /** Mask a VIP/Paid match for a non-member. Keeps identity/meta; removes prediction content. */
 export function maskMatchForTier(match: DbMatch): DbMatch {
+    // Settled history (won/lost/draw/void/half) is visible to everyone.
+    if (isSettledMatch(match)) return match;
+
     const rec = match as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(rec)) {

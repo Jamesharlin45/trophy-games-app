@@ -24,8 +24,9 @@ import type { ThemeColors } from '../../theme/colors';
 import type { ApiMatch } from '../../api/client';
 import i18n from '../../locales';
 import { localDayKey } from '../../utils/dates';
+import { isMatchLockedForViewer, normalizeResultKind } from '../../utils/matchData';
 import { Card } from '../design/Card';
-import { TierBadge, isTierLocked, tierBadgeFor } from '../TierBadge';
+import { TierBadge, tierBadgeFor } from '../TierBadge';
 import { radius, spacing, typeScale } from '../../theme/scales';
 
 export interface MatchRowProps {
@@ -96,9 +97,8 @@ export function MatchRow({ match, access, footer, selectedDate, onOpen }: MatchR
 
     const tierSpec = tierBadgeFor(match.matchType);
     const tierColor = themeColors[tierSpec.fillToken];
-    // The tier pill carries the lock state for users without that tier
-    // (Analysis rows show this for locked finished tips).
-    const tierLocked = isTierLocked(match.matchType, access);
+    // Settled history is open to everyone; unsettled premium stays locked.
+    const tierLocked = isMatchLockedForViewer(match, access);
 
     const primaryLabel = live
         ? i18n.t('matchCard.live')
@@ -118,12 +118,12 @@ export function MatchRow({ match, access, footer, selectedDate, onOpen }: MatchR
                     ? kickoff.date
                     : '';
 
-    const result = match.result;
-    const resultText = result === 'win'
+    const resultKind = normalizeResultKind(match.result);
+    const resultText = resultKind === 'win'
         ? i18n.t('wins.resultWin')
-        : result === 'lose'
+        : resultKind === 'lose'
             ? i18n.t('wins.resultLoss')
-            : result === 'void' || result === 'draw'
+            : resultKind === 'void'
                 ? i18n.t('wins.resultVoid')
                 : '';
 
@@ -188,9 +188,9 @@ export function MatchRow({ match, access, footer, selectedDate, onOpen }: MatchR
                 <View style={styles.rightCol}>
                     {finished && resultText ? (
                         <Text style={[styles.result, {
-                            color: result === 'win'
+                            color: resultKind === 'win'
                                 ? themeColors.success
-                                : result === 'lose'
+                                : resultKind === 'lose'
                                     ? themeColors.danger
                                     : themeColors.textSecondary,
                         }]}>

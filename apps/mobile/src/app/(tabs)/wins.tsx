@@ -16,7 +16,7 @@ import { onColor, readableAccent } from '../../components/neon/tokens';
 import { DatePickerStrip } from '../../components/DatePickerStrip';
 import { SkeletonList } from '../../components/Skeleton';
 import { Badge, type BadgeTone } from '../../components/design/Badge';
-import { isTierLocked, type BadgeTier } from '../../components/TierBadge';
+import { type BadgeTier } from '../../components/TierBadge';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import type { ThemeColors } from '../../theme/colors';
@@ -26,7 +26,7 @@ import type { ApiMatch, HistoryResponse } from '../../api/client';
 import { useScreenQuery } from '../../hooks/useLiveQuery';
 import { safeString } from '../../utils/safeData';
 import { localDayKey } from '../../utils/dates';
-import { isMaskedPrediction, pickTextFrom } from '../../utils/matchData';
+import { isMatchLockedForViewer, normalizeResultKind, pickTextFrom, strikeRatePercent } from '../../utils/matchData';
 import { withErrorBoundary } from '../../components/ScreenErrorBoundary';
 import { ScreenErrorState } from '../../components/ScreenErrorState';
 import { useMembershipAccess } from '../../hooks/useMembershipAccess';
@@ -51,11 +51,7 @@ function getDateRange(): string[] {
 
 /** Normalise both the deployed result vocabulary and the legacy one. */
 function resultOf(match: HistoryMatch | ApiMatch): ResultKind {
-    const result = match.result;
-    if (result === 'win' || result === 'won') return 'win';
-    if (result === 'lose' || result === 'lost') return 'lose';
-    if (result === 'void' || result === 'draw') return 'void';
-    return 'pending';
+    return normalizeResultKind(match.result);
 }
 
 function toApiMatch(match: HistoryMatch): ApiMatch {
@@ -72,25 +68,15 @@ function resultBadge(result: ResultKind): { label: string; tone: ResultKind } {
     return { label: labels[result], tone: result };
 }
 
-/** Pick shown under each row. Locked tiers are masked for non-members. */
+/** Pick shown under each row. Settled matches are open to everyone. */
 function pickText(match: HistoryMatch, access: { paid: boolean; vip: boolean }): string {
-    if (isTierLocked(match.matchType, access) || isMaskedPrediction(match.aiPrediction)) {
-        return i18n.t('matchCard.lockedPreview');
-    }
+    if (isMatchLockedForViewer(match, access)) return i18n.t('matchCard.lockedPreview');
     return pickTextFrom(match.aiPrediction) ?? '—';
 }
 
 /** Strike rate for the selected chip. Void and pending are excluded. */
 function strikeRateOf(matches: HistoryMatch[]): number {
-    let won = 0;
-    let lost = 0;
-    for (const match of matches) {
-        const result = resultOf(match);
-        if (result === 'win') won += 1;
-        else if (result === 'lose') lost += 1;
-    }
-    const total = won + lost;
-    return total > 0 ? Math.round((won / total) * 100) : 0;
+    return strikeRatePercent(matches.map((match) => match.result));
 }
 
 function tierOf(match: HistoryMatch): BadgeTier {
@@ -321,7 +307,7 @@ function WinsScreen() {
                     renderFooter={(match) => {
                         const result = resultOf(match);
                         const badge = resultBadge(result);
-                        const locked = isTierLocked(match.matchType, access);
+                        const locked = isMatchLockedForViewer(match, access);
                         return (
                             <View style={styles.metaRow}>
                                 <View style={styles.metaContent}>

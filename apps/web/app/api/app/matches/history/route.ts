@@ -3,10 +3,10 @@ import { nowIso } from '@/lib/db/dates';
 import { after } from '@/lib/server-after';
 import { triggerDueEmailsIfDue } from '@/lib/email-opportunistic';
 import { createDb } from '@/lib/db/client';
-import { getPublishedFinishedMatches, toAppResult } from '@/lib/db/matches';
+import { getPublishedFinishedMatches, isVoidOutcome, toAppResult } from '@/lib/db/matches';
 import type { DbMatch } from '@/lib/db/types';
 import { maybeSyncResultsAfter } from '@/lib/sync-results';
-import { enforceMatchesTierAccess, tierAccessHeaders } from '@/lib/tier-access';
+import { enforceMatchesTierAccess } from '@/lib/tier-access';
 import { summarizeHistoryResults } from '@/lib/history-stats';
 import {
     localDayOf,
@@ -18,10 +18,10 @@ import {
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
 
-/** Response vocabulary of this endpoint — the app vocabulary
- * ('pending' | 'win' | 'lose' | 'draw'); void outcomes are excluded via
- * excludeVoid, so they never appear here. */
-function historyResult(match: DbMatch) {
+/** Result exposed to history clients. Void is settled history (visible to all)
+ * so preserve it instead of collapsing it to pending. */
+function historyResult(match: DbMatch): 'pending' | 'win' | 'lose' | 'draw' | 'void' {
+    if (isVoidOutcome(match) || match.result === 'void') return 'void';
     return toAppResult(match.result);
 }
 
@@ -63,7 +63,8 @@ export async function GET(request: Request) {
     });
 
     try {
-        const all = await getPublishedFinishedMatches(db, { excludeVoid: true });
+        // Settled history includes won/lost/draw/void; void must not be excluded.
+        const all = await getPublishedFinishedMatches(db, { excludeVoid: false });
         const since30 = addDaysUtc(date, -30);
         const dateMatches = all.filter((m) => matchLocalDay(m, tz) === date);
         const recentMatches = all.filter((m) => {
@@ -80,10 +81,10 @@ export async function GET(request: Request) {
             wins30d: recentStats.wins,
             losses30d: recentStats.losses,
         });
-        if (gatedDate.enforced) {
-            const headers = tierAccessHeaders();
-            for (const [k, v] of Object.entries(headers)) res.headers.set(k, v);
-        }
+        // Always private/no-store: response may contain tier-gated unsettled data
+        // when enforcement is on, and must never be served across device identities.
+        res.headers.set('Cache-Control', 'private, no-store');
+        res.headers.set('Vary', 'X-Device-Id');
         return res;
     } catch (error) {
         console.error('[API App Matches History] Error:', error);

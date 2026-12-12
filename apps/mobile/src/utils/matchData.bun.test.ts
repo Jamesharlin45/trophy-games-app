@@ -14,13 +14,16 @@ import {
     isFinishedMatch,
     isFinishedStatus,
     isLiveMatch,
+    isMatchLockedForViewer,
     isPostponedMatch,
+    isSettledResult,
     marketTotal,
     normalizeAiPrediction,
     normalizeDetailedOdds,
     normalizeH2h,
     normalizeLineups,
     normalizePotentials,
+    normalizeResultKind,
     normalizeStats,
     parseConfidence,
     parseOdds,
@@ -31,6 +34,7 @@ import {
     scoreText,
     shareUrlFor,
     sourceUrls,
+    strikeRatePercent,
     toFiniteNumber,
     xgOf,
 } from './matchData';
@@ -356,5 +360,121 @@ describe('reasoningLines / sourceUrls direct', () => {
     it('dedupes and drops invalid entries', () => {
         expect(reasoningLines({ reasoning: ['a', 'a', '', null, 'b'] })).toEqual(['a', 'b']);
         expect(sourceUrls({ sources: ['https://a.com', 'https://a.com', '', 42] })).toEqual(['https://a.com', '42']);
+    });
+});
+
+describe('isSettledResult', () => {
+    it('treats win/lose/draw/void as settled', () => {
+        expect(isSettledResult('win')).toBe(true);
+        expect(isSettledResult('won')).toBe(true);
+        expect(isSettledResult('lose')).toBe(true);
+        expect(isSettledResult('lost')).toBe(true);
+        expect(isSettledResult('draw')).toBe(true);
+        expect(isSettledResult('void')).toBe(true);
+    });
+
+    it('treats pending/empty/missing as not settled', () => {
+        expect(isSettledResult('pending')).toBe(false);
+        expect(isSettledResult('')).toBe(false);
+        expect(isSettledResult(undefined)).toBe(false);
+        expect(isSettledResult(null)).toBe(false);
+    });
+
+    it('treats any other non-pending result as settled (unknown-safe)', () => {
+        expect(isSettledResult('half')).toBe(true);
+        expect(isSettledResult('cancelled')).toBe(true);
+    });
+});
+
+describe('normalizeResultKind', () => {
+    it('maps standard results', () => {
+        expect(normalizeResultKind('win')).toBe('win');
+        expect(normalizeResultKind('won')).toBe('win');
+        expect(normalizeResultKind('lose')).toBe('lose');
+        expect(normalizeResultKind('lost')).toBe('lose');
+        expect(normalizeResultKind('void')).toBe('void');
+        expect(normalizeResultKind('draw')).toBe('void');
+        expect(normalizeResultKind('pending')).toBe('pending');
+    });
+
+    it('maps unknown non-pending result to neutral void (no crash)', () => {
+        expect(normalizeResultKind('something-weird')).toBe('void');
+        expect(normalizeResultKind('HALF')).toBe('void');
+    });
+});
+
+describe('strikeRatePercent', () => {
+    it('excludes void/pending/unknown from win-rate math', () => {
+        expect(strikeRatePercent(['win', 'lose', 'void', 'draw', 'pending', 'mystery'])).toBe(50);
+        expect(strikeRatePercent(['void', 'pending'])).toBe(0);
+        expect(strikeRatePercent(['win', 'win', 'lose'])).toBe(67);
+    });
+});
+
+describe('isMatchLockedForViewer (visibility helper)', () => {
+    const freeAccess = { paid: false, vip: false };
+    const paidAccess = { paid: true, vip: false };
+    const vipAccess = { paid: false, vip: true };
+
+    it('settled VIP/Paid matches are open to a free/logged-out viewer (History, detail, Home recent)', () => {
+        const settledVip = { matchType: 'vip', result: 'win', aiPrediction: { pick: 'Home', confidence: 80 } };
+        const settledPaid = { matchType: 'paid', result: 'lose', aiPrediction: { pick: 'Away', confidence: 70 } };
+        const settledVoidVip = { matchType: 'vip', result: 'void', aiPrediction: { pick: 'Over 2.5', confidence: 60 } };
+        expect(isMatchLockedForViewer(settledVip, freeAccess)).toBe(false);
+        expect(isMatchLockedForViewer(settledPaid, freeAccess)).toBe(false);
+        expect(isMatchLockedForViewer(settledVoidVip, freeAccess)).toBe(false);
+        // also open for paid/vip viewers
+        expect(isMatchLockedForViewer(settledVip, paidAccess)).toBe(false);
+        expect(isMatchLockedForViewer(settledPaid, vipAccess)).toBe(false);
+    });
+
+    it('unsettled VIP/Paid matches stay locked for a free viewer (Unlock)', () => {
+        const upcomingVip = { matchType: 'vip', result: 'pending', aiPrediction: { pick: 'Home' } };
+        const livePaid = { matchType: 'paid', result: 'pending', aiPrediction: { pick: 'Away' } };
+        expect(isMatchLockedForViewer(upcomingVip, freeAccess)).toBe(true);
+        expect(isMatchLockedForViewer(livePaid, freeAccess)).toBe(true);
+        // but unlocked for members
+        expect(isMatchLockedForViewer(upcomingVip, vipAccess)).toBe(false);
+        expect(isMatchLockedForViewer(livePaid, paidAccess)).toBe(false);
+    });
+
+    it('respects server {locked:true} mask for unsettled matches', () => {
+        const masked = { matchType: 'vip', result: 'pending', aiPrediction: { locked: true } };
+        expect(isMatchLockedForViewer(masked, freeAccess)).toBe(true);
+        expect(isMatchLockedForViewer(masked, vipAccess)).toBe(true); // server mask still respected
+    });
+
+    it('does not lock settled match even if server mask is present', () => {
+        const settledMasked = { matchType: 'vip', result: 'win', aiPrediction: { locked: true } };
+        expect(isMatchLockedForViewer(settledMasked, freeAccess)).toBe(false);
+    });
+
+    it('unknown result value does not crash and is treated as settled (open)', () => {
+        const weird = { matchType: 'vip', result: 'mystery', aiPrediction: { pick: 'X' } };
+        expect(() => isMatchLockedForViewer(weird, freeAccess)).not.toThrow();
+        expect(isMatchLockedForViewer(weird, freeAccess)).toBe(false);
+    });
+});
+
+describe('void badge locale keys (en/fr/es)', () => {
+    it('has resultVoid in en, fr, es', async () => {
+        const en = (await import('../locales/en')).default as Record<string, unknown>;
+        const fr = (await import('../locales/fr')).default as Record<string, unknown>;
+        const es = (await import('../locales/es')).default as Record<string, unknown>;
+        const get = (obj: Record<string, unknown>, path: string[]): unknown => {
+            let cur: unknown = obj;
+            for (const key of path) {
+                if (!cur || typeof cur !== 'object') return undefined;
+                cur = (cur as Record<string, unknown>)[key];
+            }
+            return cur;
+        };
+        expect(get(en, ['wins', 'resultVoid'])).toBe('VOID');
+        expect(get(fr, ['wins', 'resultVoid'])).toBe('ANNULÉ');
+        expect(get(es, ['wins', 'resultVoid'])).toBe('ANULADO');
+        // pending key still exists
+        expect(typeof get(en, ['wins', 'resultPending'])).toBe('string');
+        expect(typeof get(fr, ['wins', 'resultPending'])).toBe('string');
+        expect(typeof get(es, ['wins', 'resultPending'])).toBe('string');
     });
 });
