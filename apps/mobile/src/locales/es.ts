@@ -33,6 +33,8 @@ export default {
         success: '¡Bienvenido, {{username}}!',
         errorMinLength: 'El nombre de usuario debe tener al menos 3 caracteres',
         errorTaken: 'El nombre de usuario ya está en uso',
+        errorTakenOtherDevice: 'Ese nombre de usuario pertenece a otro dispositivo',
+        errorDifferentUsername: 'Este dispositivo ya está vinculado a otro nombre de usuario',
         errorNetwork: 'Error de red. Inténtalo de nuevo.',
         available: '✓ Disponible',
         taken: '✗ En uso',
@@ -174,6 +176,7 @@ export default {
         statusApproved: 'APROBADO',
         statusActive: 'ACTIVO',
         subscribedExpires: 'Suscrito — expira {{date}}',
+        planActiveUntil: '{{plan}} activo hasta {{date}}',
         accessActive: 'Acceso activo',
         reviewingBody: 'Revisando tu solicitud...',
         requestTokenBtn: 'Solicitar token manualmente',
@@ -247,6 +250,11 @@ export default {
             { code: 'fr', name: 'Français' },
             { code: 'es', name: 'Español' },
         ],
+    },
+    error: {
+        boundaryTitle: 'Algo salió mal',
+        boundaryBody: 'No se pudo cargar esta pantalla. Inténtalo de nuevo o vuelve atrás.',
+        copyDetails: 'Copiar detalles del error',
     },
     alerts: {
         title: 'ALERTAS',

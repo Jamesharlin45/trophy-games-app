@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { sendMail, type TransporterFactory } from '@/lib/mailer';
 import { isValidDeviceId } from '@/lib/device-id';
+import { getPlan, getPlanByProductId } from '@/lib/plans';
 import { nowIso, toIso } from './dates';
 
 /** Server-side helpers for the `email_outbox` table. Rows are created by the
@@ -11,7 +12,14 @@ import { nowIso, toIso } from './dates';
 /** Named delay for purchase emails. */
 export const EMAIL_DELAY_MINUTES = 1;
 
-const EMAIL_SUBJECT = 'Trophy Games — Your Access Token';
+const EMAIL_SUBJECT_PREFIX = 'Trophy Games — Your';
+
+/** Exact plan name for the email. Unknown/legacy rows fall back to the tier
+ * label so an old token can still be emailed, never a wrong plan name. */
+function planLabel(input: { planId?: string | null; tier: string }): string {
+    const plan = getPlan(input.planId);
+    return plan ? plan.name : input.tier === 'vip' ? 'VIP' : 'Paid';
+}
 
 export type SetPurchaseEmailResult =
     | { success: false; reason: string }
@@ -70,6 +78,8 @@ interface PurchaseRow {
     tier: string;
     expires_at: string | null;
     status: string;
+    product_id: string | null;
+    plan_id: string | null;
 }
 
 interface AccessTokenRow {
@@ -151,12 +161,13 @@ function buildEmailBody(input: { token: string; plan: string; expiresAt: string 
     html: string;
 } {
     const expiresLine = `Expires: ${formatExpiryDate(input.expiresAt)}`;
+    const title = `${EMAIL_SUBJECT_PREFIX} ${input.plan} Access Token`;
     const instructions =
         'How to use it: open the Trophy Games app, go to the Store (Market) screen and enter the token where the plan shows as unavailable — or verify it with the "ACTIVATE ACCESS" button. Your access starts right away; this email is a backup copy for other devices and reinstalls.';
     return {
-        subject: EMAIL_SUBJECT,
+        subject: title,
         text: [
-            'Trophy Games — Your Access Token',
+            title,
             '',
             `Your access token: ${input.token}`,
             '',
@@ -169,7 +180,7 @@ function buildEmailBody(input: { token: string; plan: string; expiresAt: string 
         ].join('\n'),
         html: [
             '<!DOCTYPE html><html><body>',
-            '<p><strong>Trophy Games — Your Access Token</strong></p>',
+            `<p><strong>${escapeHtml(title)}</strong></p>`,
             `<p><code style="word-break: break-all;">${escapeHtml(input.token)}</code></p>`,
             `<p>${escapeHtml(`Plan: ${input.plan}`)}<br/>${escapeHtml(expiresLine)}</p>`,
             `<p>${escapeHtml(instructions)}</p>`,
@@ -190,6 +201,8 @@ export async function enqueueTokenEmail(
         token: string;
         toEmail: string;
         tier: string;
+        /** Exact plan granted by the token (null on legacy rows). */
+        planId?: string | null;
         expiresAt?: string | null;
         purchaseId?: string | null;
         requestId?: string | null;
@@ -215,7 +228,7 @@ export async function enqueueTokenEmail(
 
     const body = buildEmailBody({
         token: input.token,
-        plan: input.tier === 'vip' ? 'VIP' : 'Paid',
+        plan: planLabel({ planId: input.planId, tier: input.tier }),
         expiresAt: input.expiresAt ?? null,
     });
     const sendAfter = nextSendAfter(input.dueNow);
@@ -269,6 +282,8 @@ export async function recordEmailFailure(
         token: string;
         toEmail: string;
         tier: string;
+        /** Exact plan granted by the token (null on legacy rows). */
+        planId?: string | null;
         expiresAt?: string | null;
         requestId?: string | null;
         reason: string;
@@ -276,7 +291,7 @@ export async function recordEmailFailure(
 ): Promise<void> {
     const body = buildEmailBody({
         token: input.token,
-        plan: input.tier === 'vip' ? 'VIP' : 'Paid',
+        plan: planLabel({ planId: input.planId, tier: input.tier }),
         expiresAt: input.expiresAt ?? null,
     });
     const { data: rows, error: lookupError } = await db
@@ -331,7 +346,7 @@ export async function setPurchaseEmail(
     // email after an app update or a reinstall on the same Play account.
     const { data: purchaseRows, error: purchaseError } = await db
         .from('purchases')
-        .select('id, device_id, tier, expires_at, status')
+        .select('id, device_id, tier, expires_at, status, product_id, plan_id')
         .eq('purchase_token', input.purchaseToken)
         .limit(1);
     if (purchaseError) throw new Error(purchaseError.message);
@@ -382,6 +397,7 @@ export async function setPurchaseEmail(
         token: accessToken.token,
         toEmail: email,
         tier: purchase.tier,
+        planId: purchase.plan_id ?? getPlanByProductId(purchase.product_id)?.id ?? null,
         expiresAt: purchase.expires_at,
         purchaseId: purchase.id,
     });

@@ -42,8 +42,9 @@ const TIMESTAMPTZ_COLUMNS: Record<string, ReadonlySet<string>> = {
  * defaults an unset `sent_at` is `undefined`, which would incorrectly look like
  * a non-null timestamp to consumers written for real Supabase rows. */
 const NULLABLE_COLUMNS: Record<string, ReadonlySet<string>> = {
-    access_tokens: new Set(['match_id', 'expires_at', 'revoked_at', 'last_error']),
-    membership_requests: new Set(['resolved_at', 'issued_token', 'revoked_at']),
+    access_tokens: new Set(['match_id', 'expires_at', 'revoked_at', 'last_error', 'plan_id', 'duration_days', 'requested_plan_id', 'granted_by']),
+    membership_requests: new Set(['resolved_at', 'issued_token', 'revoked_at', 'plan_id']),
+    purchases: new Set(['plan_id']),
     email_outbox: new Set([
         'sent_at', 'cancelled_at', 'last_error', 'provider_response',
         'message_id', 'purchase_id', 'request_id', 'body_html',

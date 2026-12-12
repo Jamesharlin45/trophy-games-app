@@ -13,6 +13,7 @@ import { scheduleTokenEmail } from '@/lib/email-opportunistic';
 import { redactSmtpSecrets } from '@/lib/email-diagnostics';
 import { recordAudit } from '@/lib/db/audit';
 import { requireAdmin } from '@/lib/admin-auth';
+import { isPlanId, planMatchesTier } from '@/lib/plans';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -41,11 +42,21 @@ export async function GET(request: Request) {
             .map((request) => request.issuedToken)
             .filter((token): token is string => Boolean(token));
         const statuses = await getEmailStatusesForTokens(db, issuedTokens);
+        // End date of an approved request is the expiry of the token it issued.
+        const { data: issuedTokenRows } = issuedTokens.length > 0
+            ? await db.from('access_tokens').select('token, expires_at').in('token', issuedTokens)
+            : { data: [] };
+        const issuedExpiry = new Map(
+            ((issuedTokenRows ?? []) as Array<{ token: string; expires_at: string | null }>).map(
+                (row) => [row.token, row.expires_at],
+            ),
+        );
         return NextResponse.json(
             requests.map((request) => {
                 const status = request.issuedToken ? statuses.get(request.issuedToken) : undefined;
                 return {
                     ...request,
+                    planEndsAt: request.issuedToken ? issuedExpiry.get(request.issuedToken) ?? null : null,
                     emailStatus: status?.status ?? 'none',
                     emailError: status?.lastError
                         ? redactSmtpSecrets(status.lastError)
@@ -72,6 +83,8 @@ export async function POST(request: Request) {
             expiresAt?: string;
             days?: 7 | 30;
             email?: string;
+            /** Explicit admin override of the plan stored on the request. */
+            planId?: string | null;
         };
         const { requestId, action, matchId, expiresAt, days } = body;
 
@@ -106,12 +119,23 @@ export async function POST(request: Request) {
             }
 
             const token = generateToken(req.type);
+            const overridePlanId = typeof body.planId === 'string' && body.planId ? body.planId : undefined;
+            if (overridePlanId && !isPlanId(overridePlanId)) {
+                return NextResponse.json({ error: 'Unknown plan' }, { status: 400 });
+            }
+            if (overridePlanId && !planMatchesTier(overridePlanId, req.type)) {
+                return NextResponse.json(
+                    { error: 'Plan does not match the request access type' },
+                    { status: 400 },
+                );
+            }
             const result = await approveRequest(db, {
                 requestId,
                 token,
                 recipient,
                 matchId,
                 expiresAt,
+                planId: overridePlanId ?? req.planId ?? null,
             });
 
             if (!result.success || !result.token) {
@@ -122,6 +146,7 @@ export async function POST(request: Request) {
                     deviceId: req.deviceId,
                     username: req.username,
                     type: req.type,
+                    planId: result.planId ?? req.planId,
                     email: maskEmail(recipient),
                     emailStatus: 'failed',
                     needsEmail: false,
@@ -135,7 +160,11 @@ export async function POST(request: Request) {
                 action: 'request.approved',
                 targetType: 'membership_request',
                 targetId: requestId,
-                metadata: { tier: result.type ?? req.type, emailStatus: result.emailStatus },
+                metadata: {
+                    tier: result.type ?? req.type,
+                    planId: result.planId ?? null,
+                    emailStatus: result.emailStatus,
+                },
             });
 
             const masked = maskEmail(recipient);
@@ -147,6 +176,8 @@ export async function POST(request: Request) {
                 deviceId: result.deviceId ?? req.deviceId,
                 username: result.username,
                 type: result.type ?? req.type,
+                planId: result.planId,
+                expiresAt: result.expiresAt,
                 email: masked,
                 emailStatus: result.emailStatus,
                 ...(emailError

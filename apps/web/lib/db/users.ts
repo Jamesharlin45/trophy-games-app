@@ -58,16 +58,40 @@ export async function clearFailedAttempts(db: SupabaseClient, username: string):
     await db.from('users').update({ failed_attempts: 0, is_blocked: false }).eq('username', username);
 }
 
-/** api.users.checkUsername — true when the username is not taken. */
-export async function checkUsername(db: SupabaseClient, username: string): Promise<{ available: boolean }> {
-    const { data } = await db.from('users').select('id').eq('username', username).limit(1);
-    return { available: !(data && data.length > 0) };
+/** api.users.checkUsername — true when the username is not taken by another
+ * device. A username already owned by this device is available: logging out
+ * and back in must never look like a collision. */
+export async function checkUsername(
+    db: SupabaseClient,
+    username: string,
+    deviceId?: string,
+): Promise<{ available: boolean; ownedByDevice?: boolean }> {
+    const { data } = await db
+        .from('users')
+        .select('id, device_id')
+        .eq('username', username)
+        .limit(1);
+    const row = (data ?? [])[0] as Pick<UserRow, 'id' | 'device_id'> | undefined;
+    if (!row) return { available: true };
+    if (deviceId && row.device_id === deviceId) {
+        return { available: true, ownedByDevice: true };
+    }
+    // Same migration rule as registerUser: a UUID install may claim the
+    // username still bound to the old shared legacy device id.
+    if (deviceId && isUuid(deviceId) && isLegacyDeviceId(row.device_id)) {
+        return { available: true };
+    }
+    return { available: false };
 }
 
 /** api.users.registerUser — Convex port, same rules: the username-taken
  * check runs first, then an already-registered device is rebound to the new
  * username (with lastActiveAt), otherwise a new user row is inserted
- * (isBlocked: false). */
+ * (isBlocked: false).
+ *
+ * Login after logout: the username is bound to a device, so a device may
+ * always sign back in with its own username. It may never claim a username
+ * owned by a different device, and it may not silently rename itself. */
 export async function registerUser(
     db: SupabaseClient,
     username: string,
@@ -85,6 +109,15 @@ export async function registerUser(
     if (usernameError) throw new Error(usernameError.message);
     const byUsername = (byUsernameRows ?? [])[0] as Pick<UserRow, 'id' | 'device_id'> | undefined;
     if (byUsername) {
+        // Same device signing back in: restore the session, never "taken".
+        if (byUsername.device_id === deviceId) {
+            const { error } = await db
+                .from('users')
+                .update({ last_active_at: nowIso() })
+                .eq('id', byUsername.id);
+            if (error) throw new Error(error.message);
+            return { success: true };
+        }
         // After an app update the same person has a new per-install UUID.
         // Re-bind their old row instead of losing the username to a "taken"
         // error. Only legacy -> UUID migration is allowed here.
@@ -96,21 +129,28 @@ export async function registerUser(
             if (error) throw new Error(error.message);
             return { success: true };
         }
-        return { success: false, reason: 'Username already taken' };
+        return { success: false, reason: 'Username already taken by another device' };
     }
 
     const { data: byDeviceRows, error: deviceError } = await db
         .from('users')
-        .select('id')
+        .select('id, username')
         .eq('device_id', deviceId)
         .limit(1);
     if (deviceError) throw new Error(deviceError.message);
-    const byDevice = (byDeviceRows ?? [])[0] as Pick<UserRow, 'id'> | undefined;
+    const byDevice = (byDeviceRows ?? [])[0] as Pick<UserRow, 'id' | 'username'> | undefined;
     if (byDevice) {
-        const now = nowIso();
+        // This device already belongs to a username. Renaming would let it
+        // take over or abandon an account; require an explicit admin action.
+        if (byDevice.username !== username) {
+            return {
+                success: false,
+                reason: 'This device is already linked to a different username',
+            };
+        }
         const { error } = await db
             .from('users')
-            .update({ username, last_active_at: now })
+            .update({ last_active_at: nowIso() })
             .eq('id', byDevice.id);
         if (error) throw new Error(error.message);
         return { success: true };

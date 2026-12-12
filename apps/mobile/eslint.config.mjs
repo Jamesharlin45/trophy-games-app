@@ -36,8 +36,14 @@ export default tseslint.config(
         },
     },
     {
-        // Jest configs are CommonJS Node scripts, not app code.
-        files: ['jest.config.js', 'jest-expo-rn81-preset.js', 'scripts/**/*.{js,cjs,mjs}'],
+        // Jest configs, tooling scripts and Expo config plugins are CommonJS
+        // Node scripts, not app code.
+        files: [
+            'jest.config.js',
+            'jest-expo-rn81-preset.js',
+            'scripts/**/*.{js,cjs,mjs}',
+            'plugins/**/*.{js,cjs,mjs}',
+        ],
         languageOptions: {
             globals: {
                 require: 'readonly',

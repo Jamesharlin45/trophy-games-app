@@ -8,6 +8,13 @@ import {
 } from '@/lib/device-id';
 import { verifyGooglePlayPurchase } from '@/lib/google-play';
 import { recordAudit } from '@/lib/db/audit';
+import {
+    defaultPlanForTier,
+    expiryForPlan,
+    getPlanByProductId,
+    tokenPlanColumns,
+    type PlanId,
+} from '@/lib/plans';
 
 /** Port of the Convex `purchases` rows and helpers (packages/backend/convex/purchases.ts). */
 export type PurchaseTier = 'vip' | 'paid';
@@ -38,6 +45,7 @@ interface PurchaseRow {
     expires_at: string | null;
     created_at: string;
     updated_at: string | null;
+    plan_id: string | null;
 }
 
 interface AccessTokenRow {
@@ -51,6 +59,14 @@ interface AccessTokenRow {
     revoked_at?: string | null;
 }
 
+/** The fixed plan a Play product grants. Unknown products are rejected before
+ * this is reached; legacy rows with a known product resolve the same way. */
+function resolvePurchasePlan(productId: string, tier: PurchaseTier): PlanId {
+    const plan = getPlanByProductId(productId);
+    if (plan && plan.tier === tier) return plan.id;
+    return defaultPlanForTier(tier);
+}
+
 /** Create a purchase-backed access token (always claimed: the buyer is the
  * device that paid). All NOT NULL Convex import columns are populated. */
 async function issuePurchaseToken(
@@ -58,12 +74,18 @@ async function issuePurchaseToken(
     input: {
         deviceId: string;
         tier: PurchaseTier;
+        planId: PlanId;
         expiresAt: string | null;
         creatorIpHash?: string;
     },
 ): Promise<string> {
     const token = genToken(input.tier);
     const now = nowIso();
+    const planColumns = tokenPlanColumns({
+        planId: input.planId,
+        requestedPlanId: input.planId,
+        grantedBy: 'google_play',
+    });
     const { error } = await db.from('access_tokens').insert({
         convex_id: crypto.randomUUID(),
         convex_created_at: now,
@@ -77,6 +99,10 @@ async function issuePurchaseToken(
         claimed_at: now,
         created_via: 'google_play',
         creator_ip_hash: input.creatorIpHash ?? null,
+        plan_id: planColumns.plan_id,
+        duration_days: planColumns.duration_days,
+        requested_plan_id: planColumns.requested_plan_id,
+        granted_by: planColumns.granted_by,
     });
     if (error) throw new Error(error.message);
     return token;
@@ -116,8 +142,14 @@ async function rebindLegacyPurchase(
             !row.revoked_at &&
             (!row.expires_at || new Date(row.expires_at) > new Date()),
     );
+    const planId = resolvePurchasePlan(purchase.product_id, purchase.tier);
     if (live.length === 0) {
-        return issuePurchaseToken(db, { deviceId, tier: purchase.tier, expiresAt: purchase.expires_at });
+        return issuePurchaseToken(db, {
+            deviceId,
+            tier: purchase.tier,
+            planId,
+            expiresAt: purchase.expires_at,
+        });
     }
 
     const { error: rebindError } = await db
@@ -153,11 +185,12 @@ export async function recordPurchase(
         return { success: false, reason: 'Invalid device id' };
     }
 
-    // Map productId → tier (same rule as Convex purchases.ts).
-    const tier = getTierForProduct(input.productId);
-    if (!tier) {
+    // Fixed plans only: the product id must map to one of the shared plans.
+    const plan = getPlanByProductId(input.productId);
+    if (!plan) {
         return { success: false, reason: `Unknown product: ${input.productId}` };
     }
+    const tier = plan.tier;
 
     // Check for duplicate by purchase token (the authoritative Play id).
     const { data: existingRows, error: existingError } = await db
@@ -208,6 +241,7 @@ export async function recordPurchase(
         const token = await issuePurchaseToken(db, {
             deviceId: input.deviceId,
             tier,
+            planId: plan.id,
             expiresAt: existing.expires_at,
         });
         return { success: true, alreadyRecorded: true, token };
@@ -227,7 +261,7 @@ export async function recordPurchase(
         return { success: false, reason: verification.reason };
     }
 
-    const expiresAt = verification.purchase.expiresAt ?? getExpiryForProduct(input.productId);
+    const expiresAt = verification.purchase.expiresAt ?? expiryForPlan(plan.id);
     const now = nowIso();
 
     // Insert purchase record (keep the payment row even after revocation).
@@ -237,6 +271,7 @@ export async function recordPurchase(
         device_id: input.deviceId,
         product_id: input.productId,
         tier,
+        plan_id: plan.id,
         purchase_token: input.purchaseToken,
         transaction_id: input.transactionId ?? null,
         status: 'verified',
@@ -252,6 +287,7 @@ export async function recordPurchase(
     const token = await issuePurchaseToken(db, {
         deviceId: input.deviceId,
         tier,
+        planId: plan.id,
         expiresAt,
         creatorIpHash: input.creatorIpHash,
     });
@@ -289,27 +325,6 @@ export async function getActiveSubscription(db: SupabaseClient, deviceId: string
 }
 
 // --- Helpers (ports of Convex purchases.ts) ---
-
-/** Map Google Play product ID → access tier. */
-function getTierForProduct(productId: string): PurchaseTier | null {
-    if (productId.includes('.vip.')) return 'vip';
-    if (productId.includes('.paid.')) return 'paid';
-    return null;
-}
-
-/** Calculate expiry date from product ID: weekly +7d, monthly +1mo, else +7d. */
-function getExpiryForProduct(productId: string): string {
-    const now = new Date();
-    if (productId.includes('.weekly')) {
-        now.setDate(now.getDate() + 7);
-    } else if (productId.includes('.monthly')) {
-        now.setMonth(now.getMonth() + 1);
-    } else {
-        // Default: 7 days
-        now.setDate(now.getDate() + 7);
-    }
-    return now.toISOString();
-}
 
 /** Generate a short readable access token (VIP-/PAD- prefix). */
 function genToken(tier: PurchaseTier): string {

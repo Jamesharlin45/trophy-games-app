@@ -7,6 +7,7 @@
  */
 
 import type { MatchData } from '@trophy-games/shared';
+import type { PlanId } from '@trophy-games/shared/plans';
 import { recordApiRequest, setApiHost } from '../lib/connectionDiagnostics';
 import { getAppIdentity } from '../utils/appInfo';
 import { getDeviceId } from '../utils/deviceId';
@@ -118,9 +119,23 @@ export interface ApiAlert {
 export type MembershipRequestStatus = 'pending' | 'approved' | 'rejected';
 
 export type MembershipStatus =
-    | { status: 'active'; token: string; matchId?: string }
+    | {
+          status: 'active';
+          token: string;
+          matchId?: string;
+          /** Fixed plan granted by the live token (absent on legacy rows). */
+          planId?: PlanId;
+          /** Exact end of the grant. */
+          expiresAt?: string;
+          durationDays?: number;
+      }
     | { status: 'none' }
-    | { status: MembershipRequestStatus; requestId: string };
+    | {
+          status: MembershipRequestStatus;
+          requestId: string;
+          planId?: PlanId;
+          expiresAt?: string;
+      };
 
 export type ClaimTokenResult =
     | { success: false; reason: string }
@@ -169,6 +184,8 @@ export interface RegisterUserResult {
 
 export interface CheckUsernameResult {
     available: boolean;
+    /** True when this device already owns the username (repeat login). */
+    ownedByDevice?: boolean;
 }
 
 export type RequestQuery = Record<string, string | number | boolean | undefined>;
@@ -325,8 +342,8 @@ export const api = {
                 method: 'POST',
                 body: { username, deviceId },
             }),
-        checkUsername: (username: string) =>
-            request<CheckUsernameResult>('/users/check-username', { query: { username } }),
+        checkUsername: (username: string, deviceId?: string) =>
+            request<CheckUsernameResult>('/users/check-username', { query: { username, deviceId } }),
         byDevice: (deviceId: string) =>
             request<ApiUser | null>('/users/by-device', { query: { deviceId } }),
     },
@@ -337,20 +354,22 @@ export const api = {
             type: 'vip' | 'paid',
             username?: string,
             email?: string,
+            planId?: PlanId,
         ) =>
             request<MembershipRequestResult>('/tokens/create-membership-request', {
                 method: 'POST',
-                body: { deviceId, type, username, email },
+                body: { deviceId, type, username, email, planId },
             }),
         requestMembership: (
             deviceId: string,
             type: 'vip' | 'paid',
             username?: string,
             email?: string,
+            planId?: PlanId,
         ) =>
             request<MembershipRequestResult>('/tokens/request-membership', {
                 method: 'POST',
-                body: { deviceId, type, username, email },
+                body: { deviceId, type, username, email, planId },
             }),
         claimToken: (token: string, deviceId: string, username?: string) =>
             request<ClaimTokenResult>('/tokens/claim-token', {
