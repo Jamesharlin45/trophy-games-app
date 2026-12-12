@@ -113,6 +113,57 @@ export interface DetailedOddsInput {
     ht?: DetailedOddsBlock;
 }
 
+/** True when a tip/match result is final (settled). Pending/empty means not settled. */
+export function isSettledResult(result: unknown): boolean {
+    if (typeof result !== 'string') return false;
+    const normalized = result.trim().toLowerCase();
+    if (normalized === '' || normalized === 'pending') return false;
+    // win/won/lose/lost/draw/void and any other non-pending value are settled.
+    return true;
+}
+
+export interface MatchLockInput {
+    matchType?: string;
+    result?: unknown;
+    aiPrediction?: unknown;
+}
+
+/** Visibility rule: settled matches are open to everyone; unsettled premium stays locked. */
+export function isMatchLockedForViewer(
+    match: MatchLockInput,
+    access: { paid: boolean; vip: boolean },
+): boolean {
+    if (isSettledResult(match.result)) return false;
+    if (isMaskedPrediction(match.aiPrediction)) return true;
+    if (match.matchType === 'vip') return !access.vip;
+    if (match.matchType === 'paid') return !access.paid;
+    return false;
+}
+
+export type NormalizedResultKind = 'win' | 'lose' | 'void' | 'pending';
+
+/** Normalizes result values for display/stats. Unknown non-pending => void (neutral). */
+export function normalizeResultKind(result: unknown): NormalizedResultKind {
+    if (result === 'win' || result === 'won') return 'win';
+    if (result === 'lose' || result === 'lost') return 'lose';
+    if (result === 'void' || result === 'draw') return 'void';
+    if (isSettledResult(result)) return 'void';
+    return 'pending';
+}
+
+/** Strike rate: wins / (wins + losses). Void/pending/unknown excluded. */
+export function strikeRatePercent(results: unknown[]): number {
+    let won = 0;
+    let lost = 0;
+    for (const result of results) {
+        const kind = normalizeResultKind(result);
+        if (kind === 'win') won += 1;
+        else if (kind === 'lose') lost += 1;
+    }
+    const total = won + lost;
+    return total > 0 ? Math.round((won / total) * 100) : 0;
+}
+
 export interface H2hInput {
     summary?: {
         wins?: unknown;
@@ -225,8 +276,9 @@ export function pickTextFrom(ai: AiPredictionInput | null | undefined): string |
 }
 
 /** True when the server masked a VIP/Paid prediction instead of sending it. */
-export function isMaskedPrediction(ai: AiPredictionInput | null | undefined): boolean {
-    return typeof ai === 'object' && ai !== null && ai.locked === true;
+export function isMaskedPrediction(ai: unknown): boolean {
+    if (typeof ai !== 'object' || ai === null) return false;
+    return (ai as { locked?: unknown }).locked === true;
 }
 
 /** Normalized reasoning lines (non-empty strings, deduplicated, first 5 kept later by caller). */

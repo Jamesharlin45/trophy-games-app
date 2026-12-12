@@ -80,6 +80,16 @@ export function toAppResult(
     return 'pending';
 }
 
+/** Like toAppResult but preserves void (stored as result null + settlement marker). */
+export function toSettledResult(
+    result: MatchResult | null | undefined,
+    details?: Record<string, unknown> | null,
+): 'pending' | 'win' | 'lose' | 'draw' | 'void' {
+    if (result === 'win' || result === 'lose' || result === 'draw' || result === 'void') return result;
+    if (isVoidOutcome({ details })) return 'void';
+    return 'pending';
+}
+
 /** True when the match settled on a technicality: settle.ts stores 'void'
  * in details.settlement.outcome with result null. The web admin still sees
  * these matches; the app endpoints (excludeVoid) hide them. */
@@ -89,6 +99,23 @@ export function isVoidOutcome(match: { details?: Record<string, unknown> | null 
     // level"), so the settlement can also live directly on the match.
     const fromSpread = (match as { settlement?: { outcome?: unknown } }).settlement;
     return fromDetails?.outcome === 'void' || fromSpread?.outcome === 'void';
+}
+
+/** Settled = the pick/match has a final outcome: won, lost, draw, void or half.
+ *  Void is stored as result null with details.settlement.outcome === 'void',
+ *  so we detect it via isVoidOutcome too. Unknown/non-pending result strings
+ *  are treated as settled to be defensive. */
+export function isSettledMatch(match: {
+    result?: string | null;
+    details?: Record<string, unknown> | null;
+    [key: string]: unknown;
+}): boolean {
+    if (isVoidOutcome(match)) return true;
+    const r = match.result;
+    if (r === 'win' || r === 'lose' || r === 'draw' || r === 'void') return true;
+    // Defensive: any other non-pending/non-empty result value counts as settled.
+    if (typeof r === 'string' && r.trim() !== '' && r !== 'pending') return true;
+    return false;
 }
 
 /** Odds for the app: an object of numbers ('home', 'away', optional 'draw').
@@ -186,7 +213,7 @@ export function mapMatch(row: MatchRow): DbMatch {
         isTrending: row.trending ?? undefined,
         odds: toAppOdds(row.odds),
         aiPrediction: toAppAiPrediction(row.ai_prediction),
-        result: toAppResult(row.result),
+        result: toSettledResult(row.result, row.details),
         isHistory: row.is_history ?? undefined,
         matchDate: row.match_date ?? undefined,
         ...parsedScore,
