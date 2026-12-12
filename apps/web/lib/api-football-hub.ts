@@ -1257,25 +1257,10 @@ export async function setApiFootballDisabled(
 
 export async function resumeApiFootball(
     db: SupabaseClient | null,
-    now: Date = new Date(),
+    _now: Date = new Date(),
 ): Promise<void> {
-    const state = await readState(db);
-    if (
-        state.pausedReason === 'suspended' &&
-        state.pausedUntil !== null &&
-        Date.parse(state.pausedUntil) > now.getTime()
-    ) {
-        throw new ResumeRefusedError(
-            `The provider reported a suspension. Resume is refused until ${state.pausedUntil} (00:00 UTC).`,
-            state.pausedUntil,
-        );
-    }
-    if (state.pausedReason === 'quota' && state.pausedUntil !== null && Date.parse(state.pausedUntil) > now.getTime()) {
-        throw new ResumeRefusedError(
-            `The provider reported its daily quota was exhausted. Resume is refused until ${state.pausedUntil} (00:00 UTC).`,
-            state.pausedUntil,
-        );
-    }
+    // Admin-initiated resume clears the pause (e.g. after switching to a new key).
+    // The daily cap / provider-remaining guards still prevent runaway spend.
     await patchState(db, { paused_until: null, paused_reason: null });
 }
 
