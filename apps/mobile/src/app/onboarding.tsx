@@ -21,12 +21,29 @@ export default function OnboardingScreen() {
   const [username, setUsername] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [availability, setAvailability] = useState<{ available: boolean } | undefined>(undefined);
+  const [deviceId, setDeviceId] = useState('');
+  const [availability, setAvailability] = useState<{ available: boolean; ownedByDevice?: boolean } | undefined>(undefined);
+
+  // The availability check is device-aware: a username owned by this device is
+  // available again after logout (it must never look like a collision).
+  useEffect(() => {
+    let cancelled = false;
+    void getDeviceId()
+      .then((id) => {
+        if (!cancelled) setDeviceId(id);
+      })
+      .catch(() => {
+        // The register call reports the real error if the id is unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Debounced username availability lookup (was a live Convex query).
   useEffect(() => {
     const trimmed = username.trim();
-    if (trimmed.length < 3) {
+    if (trimmed.length < 3 || !deviceId) {
       setAvailability(undefined);
       return;
     }
@@ -34,7 +51,7 @@ export default function OnboardingScreen() {
     let cancelled = false;
     const timer = setTimeout(() => {
       api.users
-        .checkUsername(trimmed)
+        .checkUsername(trimmed, deviceId)
         .then((result) => {
           if (!cancelled) setAvailability(result);
         })
@@ -47,7 +64,7 @@ export default function OnboardingScreen() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [username]);
+  }, [username, deviceId]);
 
   const handleContinue = async () => {
     const trimmed = username.trim();
@@ -75,7 +92,14 @@ export default function OnboardingScreen() {
         router.replace('/(tabs)');
         requestSubscription(trimmed);
       } else {
-        setError(result.reason || i18n.t('onboarding.errorTaken'));
+        const reason = result.reason ?? '';
+        if (reason === 'Username already taken by another device') {
+          setError(i18n.t('onboarding.errorTakenOtherDevice'));
+        } else if (reason === 'This device is already linked to a different username') {
+          setError(i18n.t('onboarding.errorDifferentUsername'));
+        } else {
+          setError(reason || i18n.t('onboarding.errorTaken'));
+        }
       }
     } catch {
       setError(i18n.t('onboarding.errorNetwork'));

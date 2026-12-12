@@ -8,6 +8,12 @@ import {
     sendDueEmails,
 } from '@/lib/db/email-outbox';
 import { deletePendingOutboxForToken, type TokenType } from '@/lib/db/tokens';
+import {
+    expiryForPlan,
+    resolveGrantPlan,
+    tokenPlanColumns,
+    type PlanId,
+} from '@/lib/plans';
 
 /**
  * Atomic, honest "Approve & send token" for the admin Requests page.
@@ -26,6 +32,8 @@ export interface ApproveRequestInput {
     recipient: string;
     matchId?: string;
     expiresAt?: string;
+    /** Explicit admin override; the plan stored on the request is used otherwise. */
+    planId?: string | null;
     /** Test-only transport; production uses the configured SMTP server. */
     transporterFactory?: TransporterFactory;
 }
@@ -38,6 +46,8 @@ export interface ApproveRequestResult {
     username?: string;
     type?: TokenType;
     expiresAt?: string;
+    /** Exact plan granted by this approval. */
+    planId?: PlanId;
     emailStatus: 'sent' | 'failed';
     emailError?: string;
     /** Real message for a fatal (non-email) failure. */
@@ -51,6 +61,7 @@ interface RequestRow {
     type: TokenType;
     status: string;
     issued_token: string | null;
+    plan_id: string | null;
 }
 
 interface TokenRow {
@@ -59,6 +70,9 @@ interface TokenRow {
     device_id: string;
     username: string | null;
     type: TokenType;
+    expires_at: string | null;
+    plan_id: string | null;
+    duration_days: number | null;
 }
 
 function messageOf(error: unknown, fallback: string): string {
@@ -94,7 +108,25 @@ export async function approveRequest(
         return { success: false, emailStatus: 'failed', error: 'Request is already approved' };
     }
 
+    let grant: { planId: PlanId; overridden: boolean };
+    try {
+        grant = resolveGrantPlan({
+            requestType: request.type,
+            requestPlanId: request.plan_id,
+            overridePlanId: input.planId,
+        });
+    } catch (error) {
+        return { success: false, emailStatus: 'failed', error: messageOf(error, 'Unknown plan') };
+    }
+
     const now = nowIso();
+    const expiresAt = input.expiresAt ?? expiryForPlan(grant.planId);
+    const planColumns = tokenPlanColumns({
+        planId: grant.planId,
+        requestedPlanId: request.plan_id,
+        grantedBy: 'admin',
+    });
+
     const { data: inserted, error: insertError } = await db
         .from('access_tokens')
         .insert({
@@ -106,10 +138,14 @@ export async function approveRequest(
             type: request.type,
             match_id: input.matchId ?? null,
             created_at: now,
-            expires_at: input.expiresAt ?? null,
+            expires_at: expiresAt,
             is_active: true,
             is_claimed: false,
             failed_attempts: 0,
+            plan_id: planColumns.plan_id,
+            duration_days: planColumns.duration_days,
+            requested_plan_id: planColumns.requested_plan_id,
+            granted_by: planColumns.granted_by,
         })
         .select('id')
         .limit(1);
@@ -130,7 +166,8 @@ export async function approveRequest(
     }
     const readBack = (readBackRows ?? []) as TokenRow[];
     if (readBack.length !== 1 || readBack[0]?.device_id !== request.device_id
-        || readBack[0]?.username !== request.username || readBack[0]?.type !== request.type) {
+        || readBack[0]?.username !== request.username || readBack[0]?.type !== request.type
+        || readBack[0]?.plan_id !== planColumns.plan_id) {
         await rollback(db, insertedId?.id ?? null, input.token).catch(() => undefined);
         return {
             success: false,
@@ -146,6 +183,7 @@ export async function approveRequest(
             status: 'approved',
             resolved_at: now,
             issued_token: stored.token,
+            plan_id: grant.planId,
             email: input.recipient,
         })
         .eq('id', input.requestId)
@@ -166,7 +204,8 @@ export async function approveRequest(
         deviceId: stored.device_id,
         username: stored.username ?? undefined,
         type: stored.type,
-        expiresAt: input.expiresAt,
+        expiresAt: stored.expires_at ?? expiresAt,
+        planId: grant.planId,
         emailStatus: 'sent',
     };
 
@@ -176,7 +215,8 @@ export async function approveRequest(
             token: stored.token,
             toEmail: input.recipient,
             tier: stored.type,
-            expiresAt: input.expiresAt,
+            planId: grant.planId,
+            expiresAt: base.expiresAt,
             requestId: input.requestId,
             dueNow: true,
         });
@@ -190,7 +230,8 @@ export async function approveRequest(
             token: stored.token,
             toEmail: input.recipient,
             tier: stored.type,
-            expiresAt: input.expiresAt,
+            planId: grant.planId,
+            expiresAt: base.expiresAt,
             requestId: input.requestId,
             reason: queueReason,
         }).catch(() => undefined);
@@ -217,7 +258,8 @@ export async function approveRequest(
             token: stored.token,
             toEmail: input.recipient,
             tier: stored.type,
-            expiresAt: input.expiresAt,
+            planId: grant.planId,
+            expiresAt: base.expiresAt,
             requestId: input.requestId,
             reason: sendReason,
         }).catch(() => undefined);

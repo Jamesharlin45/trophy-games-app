@@ -153,6 +153,12 @@ CREATE INDEX IF NOT EXISTS access_tokens_by_username ON access_tokens (username)
 -- Added by the access-revoke/expiry migration; keep setup.sql re-runnable.
 ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS revoked_at text NULL;
 
+-- Plan-specific access (see supabase/plans.sql). Nullable and additive.
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS plan_id text NULL;
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS duration_days integer NULL;
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS requested_plan_id text NULL;
+ALTER TABLE access_tokens ADD COLUMN IF NOT EXISTS granted_by text NULL;
+
 -- Access rules (existing: RLS enabled, no policies).
 ALTER TABLE access_tokens ENABLE ROW LEVEL SECURITY;
 
@@ -181,6 +187,9 @@ CREATE INDEX IF NOT EXISTS membership_requests_by_status ON membership_requests 
 -- before the request is sent, then used when the admin approves it.
 ALTER TABLE membership_requests ADD COLUMN IF NOT EXISTS email text NULL;
 ALTER TABLE membership_requests ADD COLUMN IF NOT EXISTS revoked_at text NULL;
+
+-- Plan-specific access (see supabase/plans.sql). Nullable and additive.
+ALTER TABLE membership_requests ADD COLUMN IF NOT EXISTS plan_id text NULL;
 
 -- Access rules (existing: RLS enabled, no policies).
 ALTER TABLE membership_requests ENABLE ROW LEVEL SECURITY;
@@ -278,6 +287,9 @@ ALTER TABLE purchases ENABLE ROW LEVEL SECURITY;
 -- Backup email address (where the access token is mailed). ADD COLUMN IF NOT
 -- EXISTS keeps this file safe to re-run on databases created earlier.
 ALTER TABLE purchases ADD COLUMN IF NOT EXISTS email text NULL;
+
+-- Fixed-plan columns (additive; see supabase/plans.sql). Legacy rows keep NULL.
+ALTER TABLE purchases ADD COLUMN IF NOT EXISTS plan_id text NULL;
 
 -- Admin "Remove access" marks purchases revoked. Older databases had a check
 -- constraint without this value, which made revocation fail (and left stale

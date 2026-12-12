@@ -18,8 +18,17 @@ import {
 import { toast } from 'sonner';
 import { cn, daysLeftLabel } from '@/lib/utils';
 import { getDeviceDisplayCode, isLegacyDeviceId } from '@/lib/device-id';
+import {
+    defaultPlanForTier,
+    getPlansForTier,
+    isPlanId,
+    planDisplayName,
+    type PlanId,
+} from '@trophy-games/shared/plans';
 
 type EmailState = 'none' | 'sent' | 'queued' | 'failed';
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 interface MembershipRequest {
     _id: string;
@@ -35,6 +44,10 @@ interface MembershipRequest {
     revokedAt?: string;
     tokenExpiresAt?: string;
     tokenRevokedAt?: string;
+    /** Fixed plan the user requested (absent on legacy rows). */
+    planId?: PlanId;
+    /** End date of the token issued by this request (from the API). */
+    planEndsAt?: string | null;
     emailStatus?: EmailState;
     emailError?: string;
 }
@@ -53,6 +66,8 @@ interface ApprovalResult {
     username?: string;
     deviceId?: string;
     type: 'vip' | 'paid';
+    planId?: PlanId;
+    expiresAt?: string;
     email: string;
     /** Full address is kept only for the Resend API call, never displayed. */
     fullEmail: string;
@@ -68,8 +83,12 @@ export default function AdminRequestsPage() {
     const [copiedToken, setCopiedToken] = useState<string | null>(null);
     const [tab, setTab] = useState<'pending' | 'all'>('pending');
     const [approvalResult, setApprovalResult] = useState<ApprovalResult | null>(null);
-    const [emailPromptId, setEmailPromptId] = useState<string | null>(null);
-    const [emailDraft, setEmailDraft] = useState('');
+    /** Pending request shown in the approve dialog (null = closed). */
+    const [approveTarget, setApproveTarget] = useState<MembershipRequest | null>(null);
+    /** Plan the approval will grant; preselected from the request. */
+    const [approvePlanId, setApprovePlanId] = useState<PlanId | null>(null);
+    /** Fallback address used only when the request has none. */
+    const [approveEmail, setApproveEmail] = useState('');
 
     const loadRequests = useCallback(async () => {
         try {
@@ -257,13 +276,36 @@ export default function AdminRequestsPage() {
         }
     };
 
-    const handleAction = async (requestId: string, action: 'approve' | 'reject', typedEmail?: string) => {
+    const openApproveDialog = (req: MembershipRequest) => {
+        setApproveTarget(req);
+        // The request's plan is preselected. Legacy rows have no plan id, so
+        // the tier default is preselected but clearly labelled as a choice.
+        setApprovePlanId(req.planId ?? defaultPlanForTier(req.type));
+        setApproveEmail(req.email ?? '');
+    };
+
+    const closeApproveDialog = () => {
+        setApproveTarget(null);
+        setApprovePlanId(null);
+        setApproveEmail('');
+    };
+
+    const handleAction = async (
+        requestId: string,
+        action: 'approve' | 'reject',
+        options?: { email?: string; planId?: PlanId | null },
+    ) => {
         setProcessingId(requestId);
         try {
             const res = await fetch('/api/admin/requests', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ requestId, action, ...(typedEmail ? { email: typedEmail } : {}) }),
+                body: JSON.stringify({
+                    requestId,
+                    action,
+                    ...(options?.email ? { email: options.email } : {}),
+                    ...(options?.planId ? { planId: options.planId } : {}),
+                }),
             });
             const data = await res.json().catch(() => null) as {
                 error?: string;
@@ -276,23 +318,25 @@ export default function AdminRequestsPage() {
                 username?: string;
                 deviceId?: string;
                 type?: 'vip' | 'paid';
+                planId?: PlanId;
+                expiresAt?: string;
             } | null;
 
             if (action === 'approve') {
                 if (data?.needsEmail) {
-                    setEmailPromptId(requestId);
-                    setEmailDraft('');
                     toast.error(data.error || 'No email on this request');
                 } else if (data?.token) {
                     const request = requests.find((row) => row._id === requestId);
-                    const fullEmail = request?.email?.trim().toLowerCase() ?? typedEmail?.trim().toLowerCase() ?? '';
-                    setEmailPromptId(null);
+                    const fullEmail = request?.email?.trim().toLowerCase() ?? options?.email?.trim().toLowerCase() ?? '';
+                    closeApproveDialog();
                     setApprovalResult({
                         requestId,
                         token: data.token,
                         username: data.username,
                         deviceId: data.deviceId,
                         type: data.type ?? 'vip',
+                        planId: data.planId,
+                        expiresAt: data.expiresAt,
                         email: data.email ?? '',
                         fullEmail,
                         emailStatus: data.emailStatus ?? 'queued',
@@ -325,6 +369,16 @@ export default function AdminRequestsPage() {
 
     const filtered = tab === 'pending' ? requests.filter((r) => r.status === 'pending') : requests;
     const pendingCount = requests.filter((r) => r.status === 'pending').length;
+
+    const approvePlans = approveTarget ? getPlansForTier(approveTarget.type) : [];
+    const requestedPlanName = approveTarget && isPlanId(approveTarget.planId)
+        ? planDisplayName(approveTarget.planId)
+        : null;
+    const isPlanOverride = Boolean(
+        approveTarget && requestedPlanName && approvePlanId && approvePlanId !== (approveTarget.planId ?? null),
+    );
+    const approveNeedsEmail = Boolean(approveTarget && !approveTarget.email);
+    const approveEmailValid = !approveNeedsEmail || EMAIL_PATTERN.test(approveEmail.trim());
 
     return (
         <div className="p-4 md:p-6 lg:p-8 space-y-6">
@@ -364,7 +418,10 @@ export default function AdminRequestsPage() {
                     </div>
                     <p className="text-xs text-zinc-600 dark:text-zinc-300">
                         Recipient: <span className="font-mono">{approvalResult.email || 'unknown'}</span>
-                        {' '}· {approvalResult.type.toUpperCase()} · {approvalResult.username || approvalResult.deviceId || 'user'}
+                        {' '}· {approvalResult.type.toUpperCase()}
+                        {approvalResult.planId ? ` · ${planDisplayName(approvalResult.planId)}` : ''}
+                        {approvalResult.expiresAt ? ` · ends ${new Date(approvalResult.expiresAt).toLocaleDateString()}` : ''}
+                        {' '}· {approvalResult.username || approvalResult.deviceId || 'user'}
                     </p>
                     <p className="font-mono text-xs break-all text-zinc-700 dark:text-zinc-200">
                         Token (read back from the database): {approvalResult.token}
@@ -419,6 +476,7 @@ export default function AdminRequestsPage() {
                                     const access = issuedAccess(req);
                                     const revoked = isRequestRevoked(req);
                                     const liveApproval = req.status === 'approved' && hasLiveApprovalToken(req) && !revoked;
+                                    const endAt = access?.expiresAt ?? req.planEndsAt ?? undefined;
                                     return (
                                     <tr key={req._id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition-colors">
                                         <td className="px-4 py-3 max-w-40 truncate">
@@ -442,6 +500,13 @@ export default function AdminRequestsPage() {
                                                 {req.type === 'vip' ? <Crown size={10} /> : <DollarSign size={10} />}
                                                 {req.type.toUpperCase()}
                                             </span>
+                                            <div className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                                                {req.planId ? (
+                                                    planDisplayName(req.planId)
+                                                ) : (
+                                                    <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-semibold text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">legacy</span>
+                                                )}
+                                            </div>
                                         </td>
                                         <td className="px-4 py-3 text-center">
                                             {revoked ? <span className="inline-flex items-center gap-1 text-xs font-medium text-red-500"><Ban size={12} />Revoked</span> :
@@ -466,9 +531,9 @@ export default function AdminRequestsPage() {
                                             ) : <span className="text-zinc-300 dark:text-zinc-600 text-xs">—</span>}
                                         </td>
                                         <td className="px-4 py-3 text-xs text-zinc-500 whitespace-nowrap">
-                                            {access && access.expiresAt ? (
+                                            {endAt ? (
                                                 <span>
-                                                    {new Date(access.expiresAt).toLocaleDateString()} <span className={cn(daysLeftLabel(access.expiresAt).startsWith('0') ? 'text-red-500' : '')}>({daysLeftLabel(access.expiresAt)})</span>
+                                                    {new Date(endAt).toLocaleDateString()} <span className={cn(daysLeftLabel(endAt).startsWith('0') ? 'text-red-500' : '')}>({daysLeftLabel(endAt)})</span>
                                                 </span>
                                             ) : <span>{access ? 'Never' : '—'}</span>}
                                             {req.emailStatus === 'sent' && <div className="text-brand-green">Email sent</div>}
@@ -479,7 +544,7 @@ export default function AdminRequestsPage() {
                                             {req.status === 'pending' && (
                                                 <div className="flex items-center justify-center gap-2">
                                                     <button
-                                                        onClick={() => handleAction(req._id, 'approve')}
+                                                        onClick={() => openApproveDialog(req)}
                                                         disabled={processingId === req._id}
                                                         className="flex items-center gap-1 px-3 py-1.5 bg-brand-green hover:bg-brand-green/80 text-white text-xs font-semibold rounded-lg transition-colors disabled:opacity-50"
                                                     >
@@ -491,25 +556,6 @@ export default function AdminRequestsPage() {
                                                         className="flex items-center gap-1 px-3 py-1.5 bg-red-500 hover:bg-red-600 text-white text-xs font-semibold rounded-lg transition-colors disabled:opacity-50"
                                                     >
                                                         <XCircle size={12} />Reject
-                                                    </button>
-                                                </div>
-                                            )}
-                                            {emailPromptId === req._id && (
-                                                <div className="w-full max-w-xs space-y-1 text-left">
-                                                    <p className="text-xs font-medium text-red-500">No email on this request — enter one before approving</p>
-                                                    <input
-                                                        type="email"
-                                                        value={emailDraft}
-                                                        onChange={(event) => setEmailDraft(event.target.value)}
-                                                        placeholder="user@example.com"
-                                                        className="w-full px-2 py-1 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs text-zinc-900 dark:text-zinc-50"
-                                                    />
-                                                    <button
-                                                        onClick={() => handleAction(req._id, 'approve', emailDraft)}
-                                                        disabled={processingId === req._id || !emailDraft.trim()}
-                                                        className="rounded-lg bg-blue-600 px-2 py-1 text-xs font-semibold text-white disabled:opacity-50"
-                                                    >
-                                                        Save email &amp; approve
                                                     </button>
                                                 </div>
                                             )}
@@ -582,6 +628,107 @@ export default function AdminRequestsPage() {
                     </div>
                 )}
             </div>
+
+            {approveTarget && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
+                    <div className="w-full max-w-lg rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-6 space-y-4">
+                        <div>
+                            <h2 className="font-semibold text-zinc-900 dark:text-zinc-50">Approve &amp; send token</h2>
+                            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                                {approveTarget.username || 'Anonymous'} · {approveTarget.type.toUpperCase()} · {getDeviceDisplayCode(approveTarget.deviceId)}
+                            </p>
+                        </div>
+
+                        <div className="rounded-lg border border-zinc-200 dark:border-zinc-700 p-3 space-y-2">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-medium text-zinc-700 dark:text-zinc-200">Requested plan</span>
+                                <span className={cn('font-semibold', requestedPlanName ? 'text-zinc-900 dark:text-zinc-50' : 'text-zinc-500')}>
+                                    {requestedPlanName ?? 'Legacy (no plan stored)'}
+                                </span>
+                            </div>
+                            <div className="space-y-2">
+                                {approvePlans.map((plan) => {
+                                    const selected = approvePlanId === plan.id;
+                                    return (
+                                        <label
+                                            key={plan.id}
+                                            className={cn(
+                                                'flex cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm transition-colors',
+                                                selected
+                                                    ? 'border-blue-500 bg-blue-50 dark:border-blue-500 dark:bg-blue-950/30'
+                                                    : 'border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800/50',
+                                            )}
+                                        >
+                                            <span className="flex items-center gap-2">
+                                                <input
+                                                    type="radio"
+                                                    name="approve-plan"
+                                                    value={plan.id}
+                                                    checked={selected}
+                                                    onChange={() => setApprovePlanId(plan.id)}
+                                                    className="accent-blue-600"
+                                                />
+                                                <span className="font-medium text-zinc-900 dark:text-zinc-50">{plan.name}</span>
+                                                <span className="text-xs text-zinc-500">{plan.durationLabel}</span>
+                                            </span>
+                                            {isPlanId(approveTarget.planId) && approveTarget.planId === plan.id && (
+                                                <span className="rounded bg-brand-green/10 px-1.5 py-0.5 text-[10px] font-bold text-brand-green">REQUESTED</span>
+                                            )}
+                                        </label>
+                                    );
+                                })}
+                            </div>
+                            {isPlanOverride && (
+                                <p className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-950/30 dark:text-amber-400">
+                                    <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                                    Override: this grants a different plan than the request
+                                    {requestedPlanName ? ` (${requestedPlanName})` : ''}. The user will be emailed the plan selected above.
+                                </p>
+                            )}
+                            {!requestedPlanName && !isPlanOverride && (
+                                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                                    This legacy request has no stored plan. The {approveTarget.type.toUpperCase()} default is preselected.
+                                </p>
+                            )}
+                        </div>
+
+                        {approveNeedsEmail && (
+                            <div>
+                                <label className="block text-xs font-medium text-zinc-500 mb-1">Email address (this request has none)</label>
+                                <input
+                                    type="email"
+                                    value={approveEmail}
+                                    onChange={(event) => setApproveEmail(event.target.value)}
+                                    placeholder="user@example.com"
+                                    autoFocus
+                                    className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm text-zinc-900 dark:text-zinc-50 outline-none focus:ring-2 focus:ring-blue-500"
+                                />
+                            </div>
+                        )}
+
+                        <div className="flex gap-3">
+                            <button
+                                onClick={() => void handleAction(approveTarget._id, 'approve', {
+                                    planId: approvePlanId,
+                                    ...(approveNeedsEmail ? { email: approveEmail.trim() } : {}),
+                                })}
+                                disabled={processingId === approveTarget._id || !approvePlanId || !approveEmailValid}
+                                className="flex items-center gap-2 px-4 py-2 bg-brand-green hover:bg-brand-green/80 disabled:opacity-50 text-white font-semibold rounded-xl text-sm transition-colors"
+                            >
+                                <CheckCircle2 size={14} />
+                                {processingId === approveTarget._id ? 'Approving...' : 'Approve & send token'}
+                            </button>
+                            <button
+                                onClick={closeApproveDialog}
+                                disabled={processingId === approveTarget._id}
+                                className="px-4 py-2 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 font-medium rounded-xl text-sm disabled:opacity-50"
+                            >
+                                Cancel
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

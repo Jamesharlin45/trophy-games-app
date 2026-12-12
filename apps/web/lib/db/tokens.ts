@@ -7,6 +7,17 @@ import {
     legacyDeviceAccessAllowed,
     LEGACY_ACCESS_DENIED_REASON,
 } from '@/lib/device-id';
+import {
+    expiryForPlan,
+    getPlan,
+    isPlanId,
+    planMatchesTier,
+    resolveGrantPlan,
+    resolveRequestPlan,
+    resolveTokenPlan,
+    tokenPlanColumns,
+    type PlanId,
+} from '@/lib/plans';
 
 export type TokenType = 'vip' | 'paid';
 export type RequestStatus = 'pending' | 'approved' | 'rejected';
@@ -32,6 +43,14 @@ export interface DbAccessToken {
     failedAttempts?: number;
     /** When the access was removed via "Remove access" (admin or cron). */
     revokedAt?: string;
+    /** Fixed plan granted by this token (null on legacy rows). */
+    planId?: PlanId;
+    /** Length of the grant in days (null on legacy rows). */
+    durationDays?: number;
+    /** Plan originally requested, before any admin override. */
+    requestedPlanId?: PlanId;
+    /** Who granted the token: admin | google_play. */
+    grantedBy?: string;
 }
 
 export interface DbMembershipRequest {
@@ -49,6 +68,8 @@ export interface DbMembershipRequest {
      * requests page. The status column stays 'approved' — see
      * supabase/access_revoke_expiry.sql. */
     revokedAt?: string;
+    /** Fixed plan requested by the app (null on legacy rows). */
+    planId?: PlanId;
 }
 
 interface AccessTokenRow {
@@ -65,6 +86,10 @@ interface AccessTokenRow {
     claimed_at: string | null;
     failed_attempts: number | null;
     revoked_at: string | null;
+    plan_id: string | null;
+    duration_days: number | null;
+    requested_plan_id: string | null;
+    granted_by: string | null;
 }
 
 interface MembershipRequestRow {
@@ -78,6 +103,7 @@ interface MembershipRequestRow {
     resolved_at: string | null;
     issued_token: string | null;
     revoked_at: string | null;
+    plan_id: string | null;
 }
 
 function mapToken(row: AccessTokenRow): DbAccessToken {
@@ -95,6 +121,10 @@ function mapToken(row: AccessTokenRow): DbAccessToken {
         claimedAt: row.claimed_at ?? undefined,
         failedAttempts: row.failed_attempts ?? undefined,
         revokedAt: row.revoked_at ?? undefined,
+        planId: resolveTokenPlan(row) ?? undefined,
+        durationDays: row.duration_days ?? undefined,
+        requestedPlanId: isPlanId(row.requested_plan_id) ? row.requested_plan_id : undefined,
+        grantedBy: row.granted_by ?? undefined,
     };
 }
 
@@ -110,6 +140,7 @@ function mapRequest(row: MembershipRequestRow): DbMembershipRequest {
         resolvedAt: row.resolved_at ?? undefined,
         issuedToken: row.issued_token ?? undefined,
         revokedAt: row.revoked_at ?? undefined,
+        planId: resolveRequestPlan(row) ?? undefined,
     };
 }
 
@@ -123,11 +154,41 @@ export async function getAllTokens(db: SupabaseClient): Promise<DbAccessToken[]>
     return ((data ?? []) as AccessTokenRow[]).map(mapToken);
 }
 
-/** api.tokens.createToken — insert an active, unclaimed token row. */
+/** api.tokens.createToken — insert an active, unclaimed token row.
+ * When a plan is supplied it must be a real plan of the same tier; the
+ * expiry is then always the plan's exact duration unless the admin typed a
+ * custom date. Legacy callers without a plan keep their previous behaviour. */
 export async function createToken(
     db: SupabaseClient,
-    input: { token: string; deviceId: string; username?: string; type: TokenType; matchId?: string; expiresAt?: string },
+    input: {
+        token: string;
+        deviceId: string;
+        username?: string;
+        type: TokenType;
+        matchId?: string;
+        expiresAt?: string;
+        planId?: string | null;
+        requestedPlanId?: string | null;
+        grantedBy?: string;
+    },
 ): Promise<{ token: string }> {
+    const hasPlanInput = input.planId !== undefined && input.planId !== null && input.planId !== '';
+    if (hasPlanInput && !isPlanId(input.planId)) {
+        throw new Error('Unknown plan');
+    }
+    if (hasPlanInput && !planMatchesTier(input.planId, input.type)) {
+        throw new Error('Plan does not match the access type');
+    }
+    const plan = hasPlanInput ? getPlan(input.planId) : null;
+    const expiresAt = input.expiresAt ?? (plan ? expiryForPlan(plan.id) : undefined);
+    const planColumns = plan
+        ? tokenPlanColumns({
+            planId: plan.id,
+            requestedPlanId: input.requestedPlanId ?? plan.id,
+            grantedBy: input.grantedBy ?? 'admin',
+        })
+        : null;
+
     const { error } = await db.from('access_tokens').insert({
         convex_id: crypto.randomUUID(),
         convex_created_at: nowIso(),
@@ -137,10 +198,14 @@ export async function createToken(
         type: input.type,
         match_id: input.matchId ?? null,
         created_at: nowIso(),
-        expires_at: input.expiresAt ?? null,
+        expires_at: expiresAt ?? null,
         is_active: true,
         is_claimed: false,
         failed_attempts: 0,
+        plan_id: planColumns?.plan_id ?? null,
+        duration_days: planColumns?.duration_days ?? null,
+        requested_plan_id: planColumns?.requested_plan_id ?? null,
+        granted_by: planColumns?.granted_by ?? (input.grantedBy ?? null),
     });
     if (error) throw new Error(error.message);
     return { token: input.token };
@@ -415,6 +480,7 @@ export interface ApproveMembershipResult {
     email?: string;
     type?: TokenType;
     expiresAt?: string;
+    planId?: PlanId;
 }
 
 export async function approveMembershipRequest(
@@ -426,6 +492,8 @@ export async function approveMembershipRequest(
         expiresAt?: string;
         /** Admin-supplied fallback only when the request has no valid email. */
         email?: string;
+        /** Explicit admin override; the request plan is used otherwise. */
+        planId?: string | null;
     },
 ): Promise<ApproveMembershipResult> {
     const { data, error: lookupError } = await db
@@ -437,6 +505,18 @@ export async function approveMembershipRequest(
     const request = data && data.length > 0 ? data[0] as MembershipRequestRow : null;
     if (!request) return { success: false };
 
+    const grant = resolveGrantPlan({
+        requestType: request.type,
+        requestPlanId: request.plan_id,
+        overridePlanId: input.planId,
+    });
+    const expiresAt = input.expiresAt ?? expiryForPlan(grant.planId);
+    const planColumns = tokenPlanColumns({
+        planId: grant.planId,
+        requestedPlanId: request.plan_id,
+        grantedBy: 'admin',
+    });
+
     const email = input.email ? normalizeEmail(input.email) : request.email ?? undefined;
     const now = nowIso();
     const { error: updateError } = await db
@@ -445,6 +525,7 @@ export async function approveMembershipRequest(
             status: 'approved',
             resolved_at: now,
             issued_token: input.token,
+            plan_id: grant.planId,
             ...(email ? { email } : {}),
         })
         .eq('id', input.requestId);
@@ -459,10 +540,14 @@ export async function approveMembershipRequest(
         type: request.type,
         match_id: input.matchId ?? null,
         created_at: now,
-        expires_at: input.expiresAt ?? null,
+        expires_at: expiresAt,
         is_active: true,
         is_claimed: false,
         failed_attempts: 0,
+        plan_id: planColumns.plan_id,
+        duration_days: planColumns.duration_days,
+        requested_plan_id: planColumns.requested_plan_id,
+        granted_by: planColumns.granted_by,
     });
     if (insertError) throw new Error(insertError.message);
 
@@ -473,7 +558,8 @@ export async function approveMembershipRequest(
         username: request.username ?? undefined,
         email,
         type: request.type,
-        expiresAt: input.expiresAt ?? undefined,
+        expiresAt,
+        planId: grant.planId,
     };
 }
 
@@ -536,9 +622,23 @@ export type VerifyTokenResult =
 
 /** api.tokens.getMembershipStatus — active token, latest request, or 'none'. */
 export type MembershipStatusResult =
-    | { status: 'active'; token: string; matchId?: string }
+    | {
+          status: 'active';
+          token: string;
+          matchId?: string;
+          /** Fixed plan granted by the live token (absent on legacy rows). */
+          planId?: PlanId;
+          /** Exact end of the grant. */
+          expiresAt?: string;
+          durationDays?: number;
+      }
     | { status: 'none' }
-    | { status: RequestStatus; requestId: string };
+    | {
+          status: RequestStatus;
+          requestId: string;
+          planId?: PlanId;
+          expiresAt?: string;
+      };
 
 interface UsersTableRow {
     id: string;
@@ -557,19 +657,26 @@ interface AccessTokenLookupRow {
     type: TokenType;
     username: string | null;
     match_id: string | null;
+    created_at: string | null;
     expires_at: string | null;
     is_active: boolean;
     is_claimed: boolean;
     claimed_at: string | null;
     revoked_at: string | null;
+    plan_id: string | null;
+    duration_days: number | null;
+    requested_plan_id: string | null;
+    granted_by: string | null;
 }
 
 interface MembershipRequestLookupRow {
     id: string;
     device_id: string;
+    type: TokenType;
     status: RequestStatus;
     issued_token: string | null;
     revoked_at: string | null;
+    plan_id: string | null;
 }
 
 /** Port of the Convex user lookup in verifyTokenImpl: by username when
@@ -714,10 +821,11 @@ export async function claimToken(
 }
 
 /** api.tokens.requestMembership — Convex rules: a pending request for the
- * same device+type blocks new ones, and repeats are idempotent. */
+ * same device+plan blocks new ones, and repeats are idempotent. When a plan
+ * is supplied it must be one of the fixed plans and match the access type. */
 export async function requestMembership(
     db: SupabaseClient,
-    input: { deviceId: string; username?: string; type: TokenType; email: string },
+    input: { deviceId: string; username?: string; type: TokenType; email: string; planId?: string | null },
 ): Promise<MembershipRequestResult> {
     const email = normalizeEmail(input.email);
     if (!isValidDeviceId(input.deviceId)) {
@@ -727,15 +835,28 @@ export async function requestMembership(
         return { success: false, reason: 'Invalid email address' };
     }
 
-    // Idempotency: if a pending request already exists for this device+type,
-    // return it — success with the existing request id, not a failure.
-    const { data: existingRows } = await db
+    const requestedPlanId = input.planId ?? null;
+    if (requestedPlanId !== null && requestedPlanId !== '' && !isPlanId(requestedPlanId)) {
+        return { success: false, reason: 'Unknown plan' };
+    }
+    if (requestedPlanId && !planMatchesTier(requestedPlanId, input.type)) {
+        return { success: false, reason: 'Plan does not match the selected access type' };
+    }
+    const planId: PlanId | null = requestedPlanId ? requestedPlanId : resolveRequestPlan({ type: input.type });
+
+    // Idempotency: if a pending request already exists for this device+plan,
+    // return it — success with the existing request id, not a failure. Legacy
+    // rows with no plan_id are matched only for plan-less requests.
+    let existingQuery = db
         .from('membership_requests')
         .select('id')
         .eq('device_id', input.deviceId)
         .eq('type', input.type)
-        .eq('status', 'pending')
-        .limit(1);
+        .eq('status', 'pending');
+    existingQuery = planId
+        ? existingQuery.eq('plan_id', planId)
+        : existingQuery.is('plan_id', null);
+    const { data: existingRows } = await existingQuery.limit(1);
     if (existingRows && existingRows.length > 0) {
         const existing = existingRows[0] as { id: string };
         return { success: true, requestId: existing.id, alreadyPending: true };
@@ -763,6 +884,7 @@ export async function requestMembership(
             username: input.username ?? null,
             email,
             type: input.type,
+            plan_id: planId,
             status: 'pending',
             requested_at: now,
         })
@@ -890,12 +1012,19 @@ export async function getMembershipStatus(
 
     const validToken = tokenRows.find((t) => isActiveClaimedToken(t, now));
     if (validToken && !(await hasRevokedPurchase(db, validToken.device_id, validToken.type))) {
-        return { status: 'active', token: validToken.token, matchId: validToken.match_id ?? undefined };
+        return {
+            status: 'active',
+            token: validToken.token,
+            matchId: validToken.match_id ?? undefined,
+            planId: resolveTokenPlan(validToken) ?? undefined,
+            expiresAt: validToken.expires_at ?? undefined,
+            durationDays: validToken.duration_days ?? undefined,
+        };
     }
 
     const { data: requestRows } = await db
         .from('membership_requests')
-        .select('id, device_id, status, issued_token, revoked_at')
+        .select('id, device_id, type, status, issued_token, revoked_at, plan_id')
         .eq('device_id', input.deviceId)
         .eq('type', input.type)
         .order('created_at', { ascending: false })
@@ -904,11 +1033,12 @@ export async function getMembershipStatus(
         return { status: 'none' };
     }
     const request = requestRows[0] as MembershipRequestLookupRow;
+    const requestPlanId = resolveRequestPlan(request) ?? undefined;
     // A revoked latest request means the user has no access — don't fall
     // through to an older approved request.
     if (request.revoked_at) return { status: 'none' };
     if (request.status === 'pending' || request.status === 'rejected') {
-        return { status: request.status, requestId: request.id };
+        return { status: request.status, requestId: request.id, planId: requestPlanId };
     }
 
     // 'approved' is a derived state, never a stored promise of access.
@@ -934,5 +1064,10 @@ export async function getMembershipStatus(
     if (await hasRevokedPurchase(db, issuedToken.device_id, issuedToken.type)) {
         return { status: 'none' };
     }
-    return { status: 'approved', requestId: request.id };
+    return {
+        status: 'approved',
+        requestId: request.id,
+        planId: resolveTokenPlan(issuedToken) ?? requestPlanId,
+        expiresAt: issuedToken.expires_at ?? undefined,
+    };
 }

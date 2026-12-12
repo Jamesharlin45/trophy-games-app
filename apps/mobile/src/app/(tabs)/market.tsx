@@ -10,6 +10,8 @@ import { useUser } from '../../context/UserContext';
 import { useDialog } from '../../context/DialogContext';
 import { typography } from '../../theme/typography';
 import { SUBSCRIPTION_PRODUCTS, getTierForProduct } from '@trophy-games/shared/subscriptions';
+import { formatPlanEndDate, getPlan } from '@trophy-games/shared/plans';
+import type { PlanId } from '@trophy-games/shared/plans';
 import { useIap, ProductSubscription } from '../../hooks/useIap';
 import { api } from '../../api/client';
 import { withErrorBoundary } from '../../components/ScreenErrorBoundary';
@@ -138,20 +140,25 @@ function MembershipStoreScreen() {
     }, [connection, membership, iapRefresh]);
 
     /** Submit the manual request with the address collected by the email dialog. */
-    const submitManualRequest = async (type: 'vip' | 'paid', email: string) => {
+    const submitManualRequest = async (type: 'vip' | 'paid', planId: PlanId, email: string) => {
         if (!deviceId) return { ok: false, error: i18n.t('market.requestFailed') };
-        setRequesting(type);
+        setRequesting(planId);
         try {
             const result = await api.tokens.requestMembership(
                 deviceId,
                 type,
                 username || undefined,
                 email,
+                planId,
             );
             if (!result.success) {
                 return { ok: false, error: result.reason || i18n.t('market.requestFailed') };
             }
-            Alert.alert(i18n.t('market.requestSuccessTitle'), i18n.t('market.requestSuccessBody', { type: type.toUpperCase() }));
+            const planName = getPlan(planId)?.name ?? type.toUpperCase();
+            Alert.alert(
+                i18n.t('market.requestSuccessTitle'),
+                i18n.t('market.requestSuccessBody', { type: planName }),
+            );
             return { ok: true };
         } catch {
             return { ok: false, error: i18n.t('market.requestErrorBody') };
@@ -160,14 +167,14 @@ function MembershipStoreScreen() {
         }
     };
 
-    const askForEmail = (type: 'vip' | 'paid') => {
+    const askForEmail = (type: 'vip' | 'paid', planId: PlanId) => {
         if (!deviceId) return;
         showEmailRequest({
             title: i18n.t('emailRequest.manualTitle'),
             subtitle: i18n.t('emailRequest.manualBody'),
             note: i18n.t('emailRequest.manualNote'),
             submitLabel: i18n.t('market.requestTokenBtn'),
-            onSubmit: (email: string) => submitManualRequest(type, email),
+            onSubmit: (email: string) => submitManualRequest(type, planId, email),
         });
     };
 
@@ -295,6 +302,7 @@ function MembershipStoreScreen() {
     // Helper: renders the action area for a subscription card
     const renderCardActions = (
         productId: string,
+        planId: PlanId,
         product: ProductSubscription | undefined,
         status: MemberStatus,
         tier: 'vip' | 'paid',
@@ -339,8 +347,8 @@ function MembershipStoreScreen() {
                     </NeonButton>
                     <TouchableOpacity
                         style={styles.textBtn}
-                        onPress={() => askForEmail(tier)}
-                        disabled={requesting === tier}
+                        onPress={() => askForEmail(tier, planId)}
+                        disabled={requesting === planId}
                         accessibilityRole="button"
                     >
                         <Text style={[styles.textBtnLabel, { color: themeColors.mutedText }]}>{i18n.t('market.requestTokenBtn')}</Text>
@@ -357,13 +365,23 @@ function MembershipStoreScreen() {
             );
         }
         // active / approved
+        const activePlanId = tier === 'vip' ? membership.vipPlanId : membership.paidPlanId;
+        const activeExpiresAt = tier === 'vip' ? membership.vipExpiresAt : membership.paidExpiresAt;
+        const plan = getPlan(planId);
+        const isThisPlan = activePlanId === planId;
+        const planDate = formatPlanEndDate(activeExpiresAt);
         return (
             <View style={[styles.activeInfo, { backgroundColor: themeColors.glass }]}>
                 <CheckCircle2 size={16} color={accent} />
                 <Text style={[styles.activeInfoText, { color: accent }]}>
-                    {activeProductId === productId && iapActiveSub?.expiresAt
-                        ? i18n.t('market.subscribedExpires', { date: new Date(iapActiveSub.expiresAt).toLocaleDateString() })
-                        : i18n.t('market.accessActive')}
+                    {isThisPlan && planDate !== 'unknown'
+                        ? i18n.t('market.planActiveUntil', {
+                            plan: plan?.name ?? tier.toUpperCase(),
+                            date: planDate,
+                        })
+                        : activeProductId === productId && iapActiveSub?.expiresAt
+                            ? i18n.t('market.subscribedExpires', { date: new Date(iapActiveSub.expiresAt).toLocaleDateString() })
+                            : i18n.t('market.accessActive')}
                 </Text>
             </View>
         );
@@ -452,7 +470,7 @@ function MembershipStoreScreen() {
                         testID="store-plan-vip-weekly"
                         style={[
                             styles.card,
-                            { borderColor: activeProductId === SUBSCRIPTION_PRODUCTS.VIP_WEEKLY.productId ? gold : planBorder },
+                            { borderColor: activeProductId === SUBSCRIPTION_PRODUCTS.VIP_WEEKLY.productId || membership.vipPlanId === 'vip_weekly' ? gold : planBorder },
                             highlightPlan === SUBSCRIPTION_PRODUCTS.VIP_WEEKLY.productId && styles.highlightedCard,
                         ]}
                         onLayout={(event) => {
@@ -482,6 +500,7 @@ function MembershipStoreScreen() {
                         </View>
                         {renderCardActions(
                             SUBSCRIPTION_PRODUCTS.VIP_WEEKLY.productId,
+                            'vip_weekly',
                             vipWeeklyProduct,
                             vipStatus,
                             'vip',
@@ -494,7 +513,7 @@ function MembershipStoreScreen() {
                         testID="store-plan-vip-monthly"
                         style={[
                             styles.card,
-                            { borderColor: activeProductId === SUBSCRIPTION_PRODUCTS.VIP_MONTHLY.productId ? gold : planBorder },
+                            { borderColor: activeProductId === SUBSCRIPTION_PRODUCTS.VIP_MONTHLY.productId || membership.vipPlanId === 'vip_monthly' ? gold : planBorder },
                             highlightPlan === SUBSCRIPTION_PRODUCTS.VIP_MONTHLY.productId && styles.highlightedCard,
                         ]}
                         onLayout={(event) => {
@@ -529,6 +548,7 @@ function MembershipStoreScreen() {
                         </View>
                         {renderCardActions(
                             SUBSCRIPTION_PRODUCTS.VIP_MONTHLY.productId,
+                            'vip_monthly',
                             vipMonthlyProduct,
                             vipStatus,
                             'vip',
@@ -541,7 +561,7 @@ function MembershipStoreScreen() {
                         testID="store-plan-paid-monthly"
                         style={[
                             styles.card,
-                            { borderColor: activeProductId === SUBSCRIPTION_PRODUCTS.PAID_MONTHLY.productId ? gold : planBorder },
+                            { borderColor: activeProductId === SUBSCRIPTION_PRODUCTS.PAID_MONTHLY.productId || membership.paidPlanId === 'paid_monthly' ? gold : planBorder },
                             highlightPlan === SUBSCRIPTION_PRODUCTS.PAID_MONTHLY.productId && styles.highlightedCard,
                         ]}
                         onLayout={(event) => {
@@ -571,6 +591,7 @@ function MembershipStoreScreen() {
                         </View>
                         {renderCardActions(
                             SUBSCRIPTION_PRODUCTS.PAID_MONTHLY.productId,
+                            'paid_monthly',
                             paidMonthlyProduct,
                             paidStatus,
                             'paid',

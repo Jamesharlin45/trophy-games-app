@@ -24,6 +24,7 @@ import { withErrorBoundary } from '../../components/ScreenErrorBoundary';
 import { ScreenErrorState } from '../../components/ScreenErrorState';
 import { useIap } from '../../hooks/useIap';
 import { SUBSCRIPTION_PRODUCTS, getTierForProduct } from '@trophy-games/shared/subscriptions';
+import type { PlanId } from '@trophy-games/shared/plans';
 import { purchaseFlow } from '../../utils/purchaseFlow';
 import { planTitleFor } from '../../utils/planTitle';
 import { useRouter, useFocusEffect } from 'expo-router';
@@ -219,7 +220,7 @@ function VIPTipsScreen() {
             return { ok: false, error: 'Device not ready. Please try again.' };
         }
         try {
-            const result = await api.tokens.createMembershipRequest(deviceId, 'vip', username || undefined, email);
+            const result = await api.tokens.createMembershipRequest(deviceId, 'vip', username || undefined, email, 'vip_monthly');
             if (result.success) {
                 await saveRequestEmail(email);
                 setEmailDialogVisible(false);
@@ -239,7 +240,7 @@ function VIPTipsScreen() {
     };
 
     /** Submit the request with the address collected by the email dialog. */
-    const submitMembershipRequest = async (email: string) => {
+    const submitMembershipRequest = async (email: string, planId: PlanId) => {
         if (!deviceId) return { ok: false, error: i18n.t('vip.error') };
         setRequesting(true);
         try {
@@ -248,6 +249,7 @@ function VIPTipsScreen() {
                 'vip',
                 username || undefined,
                 email,
+                planId,
             );
             if (!result.success) {
                 return { ok: false, error: result.reason || i18n.t('vip.requestFailed') };
@@ -262,14 +264,14 @@ function VIPTipsScreen() {
         }
     };
 
-    const askForEmail = () => {
+    const askForEmail = (planId: PlanId) => {
         if (!deviceId) return;
         showEmailRequest({
             title: i18n.t('emailRequest.manualTitle'),
             subtitle: i18n.t('emailRequest.manualBody'),
             note: i18n.t('emailRequest.manualNote'),
             submitLabel: i18n.t('vip.requestBtn'),
-            onSubmit: submitMembershipRequest,
+            onSubmit: (email: string) => submitMembershipRequest(email, planId),
         });
     };
 
@@ -355,7 +357,7 @@ function VIPTipsScreen() {
                                 purchasing={purchasing === SUBSCRIPTION_PRODUCTS.VIP_WEEKLY.productId}
                                 requesting={requesting}
                                 onSubscribe={() => void handleSubscribe(SUBSCRIPTION_PRODUCTS.VIP_WEEKLY.productId, 'vip')}
-                                onRequest={askForEmail}
+                                onRequest={() => askForEmail('vip_weekly')}
                                 billingError={iapError}
                             />
                             <PlanCard
@@ -372,7 +374,7 @@ function VIPTipsScreen() {
                                 purchasing={purchasing === SUBSCRIPTION_PRODUCTS.VIP_MONTHLY.productId}
                                 requesting={requesting}
                                 onSubscribe={() => void handleSubscribe(SUBSCRIPTION_PRODUCTS.VIP_MONTHLY.productId, 'vip')}
-                                onRequest={askForEmail}
+                                onRequest={() => askForEmail('vip_monthly')}
                                 billingError={iapError}
                             />
                         </>

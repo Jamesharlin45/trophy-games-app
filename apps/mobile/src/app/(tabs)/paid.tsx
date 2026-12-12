@@ -24,6 +24,7 @@ import { withErrorBoundary } from '../../components/ScreenErrorBoundary';
 import { ScreenErrorState } from '../../components/ScreenErrorState';
 import { useIap } from '../../hooks/useIap';
 import { SUBSCRIPTION_PRODUCTS, getTierForProduct } from '@trophy-games/shared/subscriptions';
+import type { PlanId } from '@trophy-games/shared/plans';
 import { purchaseFlow } from '../../utils/purchaseFlow';
 import { planTitleFor } from '../../utils/planTitle';
 import { useRouter, useFocusEffect } from 'expo-router';
@@ -217,7 +218,7 @@ function PaidTipsScreen() {
             return { ok: false, error: 'Device not ready. Please try again.' };
         }
         try {
-            const result = await api.tokens.createMembershipRequest(deviceId, 'paid', username || undefined, email);
+            const result = await api.tokens.createMembershipRequest(deviceId, 'paid', username || undefined, email, 'paid_monthly');
             if (result.success) {
                 await saveRequestEmail(email);
                 setEmailDialogVisible(false);
@@ -237,7 +238,7 @@ function PaidTipsScreen() {
     };
 
     /** Submit the request with the address collected by the email dialog. */
-    const submitMembershipRequest = async (email: string) => {
+    const submitMembershipRequest = async (email: string, planId: PlanId) => {
         if (!deviceId) return { ok: false, error: i18n.t('paid.error') };
         setRequesting(true);
         try {
@@ -246,6 +247,7 @@ function PaidTipsScreen() {
                 'paid',
                 username || undefined,
                 email,
+                planId,
             );
             if (!result.success) {
                 return { ok: false, error: result.reason || i18n.t('paid.requestFailed') };
@@ -260,14 +262,14 @@ function PaidTipsScreen() {
         }
     };
 
-    const askForEmail = () => {
+    const askForEmail = (planId: PlanId) => {
         if (!deviceId) return;
         showEmailRequest({
             title: i18n.t('emailRequest.manualTitle'),
             subtitle: i18n.t('emailRequest.manualBody'),
             note: i18n.t('emailRequest.manualNote'),
             submitLabel: i18n.t('paid.requestBtn'),
-            onSubmit: submitMembershipRequest,
+            onSubmit: (email: string) => submitMembershipRequest(email, planId),
         });
     };
 
@@ -349,7 +351,7 @@ function PaidTipsScreen() {
                             purchasing={purchasing === SUBSCRIPTION_PRODUCTS.PAID_MONTHLY.productId}
                             requesting={requesting}
                             onSubscribe={() => void handleSubscribe(SUBSCRIPTION_PRODUCTS.PAID_MONTHLY.productId, 'paid')}
-                            onRequest={askForEmail}
+                            onRequest={() => askForEmail('paid_monthly')}
                             billingError={iapError}
                         />
                     ) : (

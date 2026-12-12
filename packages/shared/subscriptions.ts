@@ -4,35 +4,31 @@
  * These product IDs must match EXACTLY what you create in Google Play Console:
  *   Play Console → Monetize → Products → Subscriptions
  *
- * Convention: {package}.{tier}.{duration}
- * Package: com.khanblair.trophygames (from app.json android.package)
+ * The plan data itself lives in `./plans` so the Store, admin, server and
+ * billing code can never drift apart. This module is the billing-shaped view
+ * of those same plans.
  */
+
+import { PLANS, type PlanId } from './plans';
+
+function productFor(planId: PlanId) {
+    const plan = PLANS[planId];
+    return {
+        productId: plan.productId,
+        tier: plan.tier,
+        label: plan.label,
+        duration: plan.durationLabel,
+        priceLocalized: plan.priceLocalized,
+    } as const;
+}
 
 export const SUBSCRIPTION_PRODUCTS = {
     /** VIP Weekly — 7 days auto-renewing */
-    VIP_WEEKLY: {
-        productId: 'com.khanblair.trophygames.vip.weekly',
-        tier: 'vip' as const,
-        label: 'VIP WEEKLY',
-        duration: '7 Days',
-        priceLocalized: 'KSh 200/week', // fallback; real price comes from Google Play
-    },
+    VIP_WEEKLY: productFor('vip_weekly'),
     /** VIP Monthly — 30 days auto-renewing */
-    VIP_MONTHLY: {
-        productId: 'com.khanblair.trophygames.vip.monthly',
-        tier: 'vip' as const,
-        label: 'VIP MONTHLY',
-        duration: '30 Days',
-        priceLocalized: 'KSh 500/month',
-    },
+    VIP_MONTHLY: productFor('vip_monthly'),
     /** Paid Tips Monthly — 30 days auto-renewing */
-    PAID_MONTHLY: {
-        productId: 'com.khanblair.trophygames.paid.monthly',
-        tier: 'paid' as const,
-        label: 'PAID MONTHLY',
-        duration: '30 Days',
-        priceLocalized: 'KSh 300/month',
-    },
+    PAID_MONTHLY: productFor('paid_monthly'),
 } as const;
 
 export type SubscriptionProductId =

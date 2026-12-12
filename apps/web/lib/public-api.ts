@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import { PLAN_IDS } from '@trophy-games/shared/plans';
 
 /**
  * Shared protections for the public /api/app/* surface:
@@ -47,11 +48,15 @@ export const setEmailSchema = z.object({
   email: emailSchema,
 });
 
+export const planIdSchema = z.enum(PLAN_IDS);
+
 export const membershipRequestSchema = z.object({
   deviceId: deviceIdSchema,
   username: z.string().trim().max(80).optional(),
   type: tokenTypeSchema,
   email: emailSchema,
+  /** Fixed plan. Optional for old app versions; validated again server-side. */
+  planId: planIdSchema.optional(),
 });
 
 export const pushTokenSchema = z.object({

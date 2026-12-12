@@ -3,7 +3,7 @@
     "name": "Trophy Games",
     "slug": "trophy-games",
     "owner": "khanblair",
-    "version": "1.0.6",
+    "version": "1.0.7",
     "orientation": "portrait",
     "icon": "./assets/images/logo.png",
     "scheme": "trophy-games",
@@ -40,10 +40,14 @@
         "expo-build-properties",
         {
           "android": {
-            "usesCleartextTraffic": true
+            "usesCleartextTraffic": true,
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "extraProguardRules": "# react-native-iap loads Nitro HybridObjects from native JNI code\n# by class name, so R8 cannot see them. Keep the generated Nitro\n# bindings (react-native-iap's own consumer-rules.pro only covers\n# com.margelo.nitro.iap, not the shared nitro runtime).\n-keep class com.margelo.nitro.** { *; }\n"
           }
         }
       ],
+      "./plugins/withProguardOptimize",
       "expo-localization",
       "expo-secure-store"
     ],

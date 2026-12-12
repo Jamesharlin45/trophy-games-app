@@ -2,6 +2,8 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AppState } from 'react-native';
 import type { AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import type { PlanId } from '@trophy-games/shared/plans';
+import { getPlan, getPlanByProductId } from '@trophy-games/shared/plans';
 import { api } from '../api/client';
 import { getDeviceId } from '../utils/deviceId';
 import { useUser } from './UserContext';
@@ -20,6 +22,12 @@ export interface MembershipSnapshot {
     paidActive: boolean;
     vipStatus: TierServerStatus;
     paidStatus: TierServerStatus;
+    /** Exact plan currently granting each tier (null on legacy rows). */
+    vipPlanId: PlanId | null;
+    paidPlanId: PlanId | null;
+    /** Exact end of each tier's grant. */
+    vipExpiresAt: string | null;
+    paidExpiresAt: string | null;
     expiresAt: string | null;
     fetchedAt: number;
 }
@@ -40,9 +48,17 @@ const defaultSnapshot: MembershipSnapshot = {
     paidActive: false,
     vipStatus: 'none',
     paidStatus: 'none',
+    vipPlanId: null,
+    paidPlanId: null,
+    vipExpiresAt: null,
+    paidExpiresAt: null,
     expiresAt: null,
     fetchedAt: 0,
 };
+
+function asPlanId(value: unknown): PlanId | null {
+    return typeof value === 'string' && getPlan(value) ? (value as PlanId) : null;
+}
 
 function planFor(vipActive: boolean, paidActive: boolean): 'vip' | 'paid' | 'both' | 'none' {
     if (vipActive && paidActive) return 'both';
@@ -101,6 +117,10 @@ async function loadCache(): Promise<MembershipSnapshot | null> {
             paidActive: parsed.paidActive,
             vipStatus,
             paidStatus,
+            vipPlanId: asPlanId((parsed as Partial<MembershipSnapshot>).vipPlanId),
+            paidPlanId: asPlanId((parsed as Partial<MembershipSnapshot>).paidPlanId),
+            vipExpiresAt: typeof parsed.vipExpiresAt === 'string' ? parsed.vipExpiresAt : null,
+            paidExpiresAt: typeof parsed.paidExpiresAt === 'string' ? parsed.paidExpiresAt : null,
             expiresAt: typeof parsed.expiresAt === 'string' ? parsed.expiresAt : null,
             fetchedAt: typeof parsed.fetchedAt === 'number' ? parsed.fetchedAt : 0,
         };
@@ -185,12 +205,34 @@ export function MembershipProvider({ children }: { children: React.ReactNode }) 
             const paidActive = paid?.status === 'active' || activeSub?.tier === 'paid';
             const vipStatus = (vip?.status ?? 'none') as TierServerStatus;
             const paidStatus = (paid?.status ?? 'none') as TierServerStatus;
+
+            const vipPlanId: PlanId | null =
+                (vip?.status === 'active' ? vip.planId ?? null : null) ??
+                (activeSub?.tier === 'vip'
+                    ? getPlanByProductId(activeSub.productId)?.id ?? null
+                    : null);
+            const paidPlanId: PlanId | null =
+                (paid?.status === 'active' ? paid.planId ?? null : null) ??
+                (activeSub?.tier === 'paid'
+                    ? getPlanByProductId(activeSub.productId)?.id ?? null
+                    : null);
+            const vipExpiresAt =
+                (vip?.status === 'active' ? vip.expiresAt ?? null : null) ??
+                (activeSub?.tier === 'vip' ? activeSub.expiresAt ?? null : null);
+            const paidExpiresAt =
+                (paid?.status === 'active' ? paid.expiresAt ?? null : null) ??
+                (activeSub?.tier === 'paid' ? activeSub.expiresAt ?? null : null);
+
             const next: MembershipSnapshot = {
                 vipActive,
                 paidActive,
                 vipStatus: vipActive ? 'active' : vipStatus,
                 paidStatus: paidActive ? 'active' : paidStatus,
-                expiresAt: typeof activeSub?.expiresAt === 'string' ? activeSub.expiresAt : null,
+                vipPlanId,
+                paidPlanId,
+                vipExpiresAt,
+                paidExpiresAt,
+                expiresAt: vipExpiresAt ?? paidExpiresAt,
                 fetchedAt: Date.now(),
             };
             hasResolvedRef.current = true;

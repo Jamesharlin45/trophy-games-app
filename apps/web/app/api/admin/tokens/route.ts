@@ -24,6 +24,7 @@ import { recordAudit } from '@/lib/db/audit';
 import { clientIp } from '@/lib/admin-auth';
 import { hashValue } from '@/lib/public-api';
 import { requireAdmin } from '@/lib/admin-auth';
+import { expiryForPlan, defaultPlanForTier, getPlan, isPlanId, planMatchesTier } from '@/lib/plans';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -107,15 +108,18 @@ export async function POST(request: Request) {
     const db = createDb();
     if (!db) return NextResponse.json({ error: 'Supabase not configured' }, { status: 500 });
     try {
-        const { deviceId, username, type, matchId, expiresAt, email, requestId } = (await request.json()) as {
-            deviceId?: string;
-            username?: string;
-            type?: TokenType;
-            matchId?: string;
-            expiresAt?: string;
-            email?: string;
-            requestId?: string;
-        };
+        const { deviceId, username, type, matchId, expiresAt, email, requestId, planId } =
+            (await request.json()) as {
+                deviceId?: string;
+                username?: string;
+                type?: TokenType;
+                matchId?: string;
+                expiresAt?: string;
+                email?: string;
+                requestId?: string;
+                /** Fixed plan; when omitted the request's plan is used. */
+                planId?: string | null;
+            };
 
         if (!deviceId || !type) {
             return NextResponse.json({ error: 'deviceId and type required' }, { status: 400 });
@@ -128,22 +132,50 @@ export async function POST(request: Request) {
         // on that request. The admin may type one only when the request has
         // none, and it is still validated/normalised before queueing.
         let toEmail = typeof email === 'string' ? normalizeEmail(email) : '';
+        let requestPlanId: string | null = null;
         if (requestId) {
             const req = (await getAllRequests(db)).find((item) => item._id === requestId);
             const storedEmail = normalizeEmail(req?.email ?? '');
             if (storedEmail) toEmail = storedEmail;
+            requestPlanId = req?.planId ?? null;
         }
         if (toEmail && !isValidEmail(toEmail)) {
             return NextResponse.json({ error: 'Invalid email address' }, { status: 400 });
         }
 
+        const requestedPlan =
+            (typeof planId === 'string' && planId) ||
+            requestPlanId ||
+            defaultPlanForTier(type);
+        if (requestedPlan && !isPlanId(requestedPlan)) {
+            return NextResponse.json({ error: 'Unknown plan' }, { status: 400 });
+        }
+        if (requestedPlan && !planMatchesTier(requestedPlan, type)) {
+            return NextResponse.json(
+                { error: 'Plan does not match the selected access type' },
+                { status: 400 },
+            );
+        }
+        const plan = requestedPlan ? getPlan(requestedPlan) : null;
+        const effectiveExpiresAt = expiresAt ?? (plan ? expiryForPlan(plan.id) : undefined);
+
         const token = generateToken(type);
-        await createToken(db, { token, deviceId, username, type, matchId, expiresAt });
+        await createToken(db, {
+            token,
+            deviceId,
+            username,
+            type,
+            matchId,
+            expiresAt: effectiveExpiresAt,
+            planId: plan?.id ?? null,
+            grantedBy: 'admin',
+        });
         await recordAudit(db, {
             action: 'token.created',
             targetType: 'access_token',
             metadata: {
                 tier: type,
+                planId: plan?.id ?? null,
                 deviceHash: await hashValue(deviceId),
                 ipHash: await hashValue(clientIp(request)),
             },
@@ -158,7 +190,8 @@ export async function POST(request: Request) {
                     token,
                     toEmail,
                     tier: type,
-                    expiresAt,
+                    planId: plan?.id ?? null,
+                    expiresAt: effectiveExpiresAt,
                     requestId: requestId ?? null,
                     dueNow: true,
                 });
@@ -170,7 +203,8 @@ export async function POST(request: Request) {
                     token,
                     toEmail,
                     tier: type,
-                    expiresAt,
+                    planId: plan?.id ?? null,
+                    expiresAt: effectiveExpiresAt,
                     requestId: requestId ?? null,
                     reason,
                 }).catch(() => undefined);
@@ -188,7 +222,8 @@ export async function POST(request: Request) {
                         token,
                         toEmail,
                         tier: type,
-                        expiresAt,
+                        planId: plan?.id ?? null,
+                        expiresAt: effectiveExpiresAt,
                         requestId: requestId ?? null,
                         reason,
                     }).catch(() => undefined);
@@ -214,6 +249,8 @@ export async function POST(request: Request) {
         return NextResponse.json({
             success: true,
             token,
+            planId: plan?.id ?? null,
+            expiresAt: effectiveExpiresAt,
             ...(queued ? { emailQueued: emailStatus === 'sent' } : {}),
             ...(toEmail ? { email: maskEmail(toEmail) } : {}),
             ...(emailStatus ? { emailStatus } : {}),

@@ -5,6 +5,13 @@ import { Key, Plus, RotateCcw, RefreshCw, CheckCircle2, XCircle, Crown, DollarSi
 import { toast } from 'sonner';
 import { cn, daysLeftLabel } from '@/lib/utils';
 import { getDeviceDisplayCode, isLegacyDeviceId } from '@/lib/device-id';
+import {
+    defaultPlanForTier,
+    getPlansForTier,
+    isPlanId,
+    planDisplayName,
+    type PlanId,
+} from '@trophy-games/shared/plans';
 
 interface TokenEmailStatus {
     status: 'pending' | 'sent' | 'failed' | 'none';
@@ -30,6 +37,13 @@ interface Token {
     /** Prefilled from the originating purchase or manual request. */
     email?: string;
     emailMasked?: string;
+    /** Fixed plan granted by this token (absent on legacy rows). */
+    planId?: PlanId;
+    durationDays?: number;
+    /** Plan originally requested before any admin override. */
+    requestedPlanId?: PlanId;
+    /** admin | google_play */
+    grantedBy?: string;
     emailStatus: TokenEmailStatus;
 }
 
@@ -70,7 +84,14 @@ export default function AdminTokensPage() {
     const [tokens, setTokens] = useState<Token[]>([]);
     const [loading, setLoading] = useState(true);
     const [creating, setCreating] = useState(false);
-    const [form, setForm] = useState({ deviceId: '', username: '', type: 'vip' as 'vip' | 'paid', matchId: '', expiresAt: '' });
+    const [form, setForm] = useState({
+        deviceId: '',
+        username: '',
+        type: 'vip' as 'vip' | 'paid',
+        planId: defaultPlanForTier('vip') as PlanId,
+        matchId: '',
+        expiresAt: '',
+    });
     const [showForm, setShowForm] = useState(false);
     const [copiedToken, setCopiedToken] = useState<string | null>(null);
     const [busyToken, setBusyToken] = useState<string | null>(null);
@@ -137,6 +158,7 @@ export default function AdminTokensPage() {
                     deviceId: form.deviceId,
                     username: form.username || undefined,
                     type: form.type,
+                    planId: form.planId,
                     matchId: form.matchId || undefined,
                     expiresAt: form.expiresAt || undefined,
                 }),
@@ -147,7 +169,14 @@ export default function AdminTokensPage() {
                 copyToClipboard(data.token);
                 await loadTokens();
                 setShowForm(false);
-                setForm({ deviceId: '', username: '', type: 'vip', matchId: '', expiresAt: '' });
+                setForm({
+                    deviceId: '',
+                    username: '',
+                    type: 'vip',
+                    planId: defaultPlanForTier('vip'),
+                    matchId: '',
+                    expiresAt: '',
+                });
             } else {
                 toast.error(data.error || 'Failed to generate token');
             }
@@ -485,12 +514,30 @@ export default function AdminTokensPage() {
                             <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">Access Type *</label>
                             <select
                                 value={form.type}
-                                onChange={e => setForm(f => ({ ...f, type: e.target.value as 'vip' | 'paid' }))}
+                                onChange={e => {
+                                    const type = e.target.value as 'vip' | 'paid';
+                                    setForm(f => ({ ...f, type, planId: defaultPlanForTier(type) }));
+                                }}
                                 className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm text-zinc-900 dark:text-zinc-50 outline-none focus:ring-2 focus:ring-blue-500"
                             >
                                 <option value="vip">VIP Access</option>
                                 <option value="paid">Paid Access</option>
                             </select>
+                        </div>
+                        <div>
+                            <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">Plan *</label>
+                            <select
+                                value={form.planId}
+                                onChange={e => setForm(f => ({ ...f, planId: e.target.value as PlanId }))}
+                                className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm text-zinc-900 dark:text-zinc-50 outline-none focus:ring-2 focus:ring-blue-500"
+                            >
+                                {getPlansForTier(form.type).map((plan) => (
+                                    <option key={plan.id} value={plan.id}>{plan.name} · {plan.durationLabel}</option>
+                                ))}
+                            </select>
+                            <p className="mt-1 text-[11px] text-zinc-400">
+                                Expiry is set from the plan unless a custom date is entered below.
+                            </p>
                         </div>
                         <div>
                             <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">Match ID (optional — leave blank for all matches)</label>
@@ -573,6 +620,18 @@ export default function AdminTokensPage() {
                                                 {token.type === 'vip' ? <Crown size={10} /> : <DollarSign size={10} />}
                                                 {token.type.toUpperCase()}
                                             </span>
+                                            <div className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                                                {isPlanId(token.planId) ? (
+                                                    <>
+                                                        {planDisplayName(token.planId)}
+                                                        {token.grantedBy === 'google_play' && (
+                                                            <span className="ml-1 text-[10px] text-zinc-400">· Play</span>
+                                                        )}
+                                                    </>
+                                                ) : (
+                                                    <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-semibold text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">legacy</span>
+                                                )}
+                                            </div>
                                         </td>
                                         <td className="px-4 py-3 text-xs text-zinc-500 max-w-32 truncate">{token.matchId || 'All matches'}</td>
                                         <td className="px-4 py-3 text-xs text-zinc-500 whitespace-nowrap">{new Date(token.createdAt).toLocaleDateString()}</td>
