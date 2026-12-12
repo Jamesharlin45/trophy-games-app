@@ -175,11 +175,12 @@ function normalizeExplanation(value: unknown, input: GeminiGoalContextInput, mod
     const line = ou ? asNumber(ou.line) : null;
     const sel = ou ? asString(ou.selection).toLowerCase() : '';
     const allowedLines = new Set(input.model.overUnder.map((e) => e.line));
-    const bestOverUnder = line !== null && allowedLines.has(line) && (sel === 'over' || sel === 'under')
-        ? { line, selection: sel as 'over' | 'under' }
-        : (input.overUnderPick.line !== null && (input.overUnderPick.selection === 'over' || input.overUnderPick.selection === 'under')
-            ? { line: input.overUnderPick.line, selection: input.overUnderPick.selection }
-            : undefined);
+    const bestOverUnder: { line: number; selection: 'over' | 'under' } | undefined =
+        line !== null && allowedLines.has(line) && (sel === 'over' || sel === 'under')
+            ? { line, selection: sel }
+            : (input.overUnderPick.line !== null && (input.overUnderPick.selection === 'over' || input.overUnderPick.selection === 'under')
+                ? { line: input.overUnderPick.line, selection: input.overUnderPick.selection }
+                : undefined);
     const reasoning = Array.isArray(obj.reasoning) ? obj.reasoning.map((r) => asString(r)).filter(Boolean).slice(0, 4) : [];
     while (reasoning.length < 3) {
         reasoning.push(reasoning.length === 0

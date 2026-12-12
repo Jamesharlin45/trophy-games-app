@@ -134,11 +134,12 @@ function syntheticTeam(venue: 'home' | 'away', teamId: number, teamName: string,
         found: 0,
         requested: REQUESTED_RECENT_MATCHES,
         source: 'none',
+        apiRequests: 0,
         error: `No cached recent ${venue} form for ${teamName}${leagueId ? ` (league ${leagueId})` : ''}.`,
     };
 }
 
-function isCacheComplete(result: TeamRecentResults | null): result is TeamRecentResults {
+function isCacheComplete(result: TeamRecentResults | null): boolean {
     if (!result) return false;
     return result.complete || result.matches.length >= REQUESTED_RECENT_MATCHES;
 }
@@ -319,8 +320,8 @@ export async function runGoalsPredictions(
             continue;
         }
 
-        let home = await readTeamFormCache(db, homeTeamId, 'home', scope, nowValue) ?? syntheticTeam('home', homeTeamId, fixture.homeTeam, fixture.league, fixture.leagueId, scope);
-        let away = await readTeamFormCache(db, awayTeamId, 'away', scope, nowValue) ?? syntheticTeam('away', awayTeamId, fixture.awayTeam, fixture.league, fixture.leagueId, scope);
+        let home: TeamRecentResults = await readTeamFormCache(db, homeTeamId, 'home', scope, nowValue) ?? syntheticTeam('home', homeTeamId, fixture.homeTeam, fixture.league, fixture.leagueId, scope);
+        let away: TeamRecentResults = await readTeamFormCache(db, awayTeamId, 'away', scope, nowValue) ?? syntheticTeam('away', awayTeamId, fixture.awayTeam, fixture.league, fixture.leagueId, scope);
 
         const needHome = !isCacheComplete(home) && !((home.source === 'gemini' || home.source === 'openrouter') && home.matches.length > 0);
         const needAway = !isCacheComplete(away) && !((away.source === 'gemini' || away.source === 'openrouter') && away.matches.length > 0);
@@ -401,8 +402,8 @@ export async function runGoalsPredictions(
             id: '',
             matchId: fixture.id,
             externalId: fixture.externalId,
-            homeLast5: model.home.sequence,
-            awayLast5: model.away.sequence,
+            homeLast5: home.matches,
+            awayLast5: away.matches,
             model,
             picks: { headline: 'correct_score', correctScore, overUnder },
             ai,

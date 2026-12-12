@@ -167,7 +167,7 @@ export interface GoalPredictionCard {
     prediction: GoalPrediction | null;
     error?: string;
     /** Which sequence source produced the card. */
-    sequenceSource?: 'predictions' | 'exact' | 'gemini' | 'openrouter' | 'cache' | 'mixed';
+    sequenceSource?: 'predictions' | 'exact' | 'gemini' | 'openrouter' | 'cache' | 'mixed' | 'none';
     /** Prediction fields that were unavailable (shown in the admin card). */
     missingFields?: string[];
     /** True when Gemini web-search grounding filled missing team form. */

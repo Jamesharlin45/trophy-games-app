@@ -38,11 +38,11 @@ function model(): GoalsModelOutput {
         lambdaHome: 1.4,
         lambdaAway: 0.9,
         topScores: [
-            { score: '1-0', homeGoals: 1, awayGoals: 0, probability: 0.14 },
-            { score: '2-0', homeGoals: 2, awayGoals: 0, probability: 0.11 },
-            { score: '1-1', homeGoals: 1, awayGoals: 1, probability: 0.1 },
-            { score: '2-1', homeGoals: 2, awayGoals: 1, probability: 0.09 },
-            { score: '0-0', homeGoals: 0, awayGoals: 0, probability: 0.08 },
+            { score: '1-0', home: 1, away: 0, probability: 0.14 },
+            { score: '2-0', home: 2, away: 0, probability: 0.11 },
+            { score: '1-1', home: 1, away: 1, probability: 0.1 },
+            { score: '2-1', home: 2, away: 1, probability: 0.09 },
+            { score: '0-0', home: 0, away: 0, probability: 0.08 },
         ],
         overUnder: [
             { line: 1.5, over: 0.62, under: 0.38 },
@@ -137,7 +137,7 @@ describe('fetchOpenRouterGoalContext', () => {
 
         expect(result.ok).toBe(true);
         expect(result.homeMatches?.length).toBe(5);
-        expect(result.awayMatches).toBeUndefined();
+        expect(result.awayMatches).toBe(undefined);
         expect(result.explanation?.used).toBe(true);
         expect(result.explanation?.bestCorrectScore).toBe('1-0');
         expect(result.explanation?.reasoning[0].toLowerCase()).toContain('correct score');
